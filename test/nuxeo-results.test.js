@@ -1410,6 +1410,26 @@ suite('nuxeo-results', () => {
       expect(results._localStorageName).to.equal('testuser-nuxeo-results-my-results');
     });
 
+    test('_updateStorage keys the storage on the username when the user id is a generated UID', async () => {
+      await flush();
+
+      // WEBUI-2483: with the user external id enabled (NXP-33313), a user's `id` is a generated UID.
+      Object.defineProperty(results.$.nxcon, 'user', {
+        configurable: true,
+        value: {
+          'entity-type': 'user',
+          id: '01a230da-1637-759d-a8ae-685d80d3efb0',
+          name: 'testuser',
+          properties: { username: 'testuser' },
+        },
+      });
+      results.name = 'my-results';
+
+      results._updateStorage();
+
+      expect(results._localStorageName).to.equal('testuser-nuxeo-results-my-results');
+    });
+
     test('saveSettings calls prefStorage.save when conditions met', () => {
       results.name = 'test-results';
       results._localStorageName = 'testuser-nuxeo-results-test-results';

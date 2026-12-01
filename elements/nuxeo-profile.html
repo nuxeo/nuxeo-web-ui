@@ -41,7 +41,8 @@ limitations under the License.
 
       _username(user) {
         if (user) {
-          return user.id;
+          // WEBUI-2483: the user's `id` is a generated UID when the user external id is enabled.
+          return user.name || (user.properties && user.properties.username) || user.id;
         }
       },
     });

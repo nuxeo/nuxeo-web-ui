@@ -44,7 +44,7 @@ limitations under the License.
     <div class="value simple">
       <!-- no changes -->
       <template is="dom-if" if="[[_hasNoChanges(delta, originalValue)]]">
-        <nuxeo-user-tag user="[[originalValue.id]]"></nuxeo-user-tag>
+        <nuxeo-user-tag user="[[_username(originalValue)]]"></nuxeo-user-tag>
       </template>
       <!-- additions -->
       <template is="dom-if" if="[[_hasAddition(delta, hideAdditions)]]">
@@ -101,6 +101,14 @@ limitations under the License.
     Polymer({
       is: 'nuxeo-user-diff',
       behaviors: [Nuxeo.DiffBehavior],
+
+      // WEBUI-2483: show the username, as the user's `id` is a generated UID when the user external id is enabled.
+      _username(user) {
+        if (!user || typeof user === 'string') {
+          return user;
+        }
+        return user.name || (user.properties && user.properties.username) || user.id;
+      },
     });
   </script>
 </dom-module>
