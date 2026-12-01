@@ -51,15 +51,11 @@
       <type>zip</type>
       <scope>test</scope>
     </dependency>
-     <dependency>
+    <!-- LTS 2027 has no embedded search engine: the test server uses the OpenSearch 3 client against
+         an OpenSearch 3 server (see itests.xml). -->
+    <dependency>
       <groupId>org.nuxeo.packages</groupId>
-      <artifactId>nuxeo-search-client-opensearch1-package</artifactId>
-      <type>zip</type>
-      <scope>test</scope>
-    </dependency>
-     <dependency>
-      <groupId>org.nuxeo.packages</groupId>
-      <artifactId>nuxeo-opensearch1-embed-package</artifactId>
+      <artifactId>nuxeo-search-client-opensearch3-package</artifactId>
       <type>zip</type>
       <scope>test</scope>
     </dependency>

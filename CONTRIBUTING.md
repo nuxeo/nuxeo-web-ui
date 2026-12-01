@@ -185,6 +185,14 @@ mvn clean install -Pa11y          # Build + accessibility tests
 
 Requires Java version 25. <!-- TEMP-2027-PLATFORM: Java level of the platform alignment build (WEBUI-2456) -->
 
+`-Pftest` also needs an OpenSearch 3 server on `localhost:9200`, because LTS 2027 has no embedded search engine:
+
+```bash
+docker run -d -p 9200:9200 -e discovery.type=single-node -e DISABLE_SECURITY_PLUGIN=true opensearchproject/opensearch:3.7.0
+```
+
+Pass `-Dftest.opensearch.server=<url>` to use another server.
+
 ## Docker Development
 
 ```bash

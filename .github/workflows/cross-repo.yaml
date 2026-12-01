@@ -94,9 +94,7 @@ jobs:
   probe:
     name: Probe the Web UI checkout for sharding support
     needs: id
-    # TEMP-2027-PLATFORM: functional tests are skipped on the LTS 2027 line until CI provides an
-    # OpenSearch 3 server (see ftest.yaml, WEBUI-2456). Restore the skip_ftests condition then.
-    if: false
+    if: ${{ github.event.inputs.skip_ftests == 'false' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -390,11 +388,27 @@ jobs:
     # shell above assembled the `ftest` profile under `[ "$SKIP_FTESTS" = "false" ]`, so an absent
     # or malformed input meant no functional tests rather than running them. Skipped jobs count as
     # success towards the run conclusion, so `skip_ftests: true` leaves the run green.
-    # TEMP-2027-PLATFORM: skipped on the LTS 2027 line, like the probe above (WEBUI-2456).
-    if: false
+    if: ${{ github.event.inputs.skip_ftests == 'false' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    # Same OpenSearch 3 server as ftest.yaml: LTS 2027 has no embedded search engine, and
+    # ftest/itests.xml points the Nuxeo server at this one on localhost:9200.
+    services:
+      opensearch:
+        image: opensearchproject/opensearch:3.7.0
+        env:
+          discovery.type: single-node
+          DISABLE_SECURITY_PLUGIN: 'true'
+          DISABLE_INSTALL_DEMO_CONFIG: 'true'
+          OPENSEARCH_JAVA_OPTS: -Xms1g -Xmx1g
+        ports:
+          - 9200:9200
+        options: >-
+          --health-cmd "curl -sf http://localhost:9200/_cluster/health"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 30
     strategy:
       # One shard failing must not cancel the rest: the remaining shards cover three quarters of
       # the suite, and losing their results turns one known failure into an unknown amount of them.
