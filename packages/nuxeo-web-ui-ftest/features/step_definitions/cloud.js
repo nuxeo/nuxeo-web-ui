@@ -4,6 +4,8 @@ Given('provider {string} exists in providers', async (provider) =>
   fixtures.providers.create({
     'entity-type': 'nuxeoOAuth2ServiceProvider',
     serviceName: provider,
+    // LTS 2027 refuses a provider without an authorization server URL (400 Bad Request).
+    authorizationServerURL: 'http://existingauthserver',
   }),
 );
 
