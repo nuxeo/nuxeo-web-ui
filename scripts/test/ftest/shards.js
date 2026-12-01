@@ -110,7 +110,7 @@ const SHARDS = [
     'favorites.feature', // 8.7s
     'personal.feature', // 8.5s
   ],
-  // shard 4 - 9m47s
+  // shard 4 - 10m21s (incl. 1 estimated feature)
   [
     'publication.feature', // 146.4s
     'collections.feature', // 126.7s
@@ -123,6 +123,7 @@ const SHARDS = [
     'video.feature', // 18.2s
     'compare.feature', // 11.7s
     'audit.feature', // 10.8s
+    'tags.feature', // ~34.5s (est.)
   ],
 ];
 
