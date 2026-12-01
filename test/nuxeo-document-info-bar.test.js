@@ -15,7 +15,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 */
-import { fixture, html, login } from '@nuxeo/testing-helpers';
+import { fixture, flush, html, login } from '@nuxeo/testing-helpers';
 import '../elements/nuxeo-document-info-bar/nuxeo-document-info-bar.js';
 
 suite('nuxeo-document-info-bar', () => {
@@ -90,6 +90,98 @@ suite('nuxeo-document-info-bar', () => {
     test('should return false when userId does not match', () => {
       element.currentUser = { id: 'admin' };
       expect(element._isCurrentUser('john')).to.be.false;
+    });
+
+    test('should return false when there is no current user or no user to compare', () => {
+      element.currentUser = null;
+      expect(element._isCurrentUser('admin')).to.be.false;
+      element.currentUser = { id: 'admin' };
+      expect(element._isCurrentUser(undefined)).to.be.false;
+    });
+  });
+
+  // WEBUI-2483: with the user external id enabled (NXP-33313), a user's `id` is a generated UID while workflows
+  // keep storing the initiator's username.
+  suite('with a generated user UID', () => {
+    const UID = '01a230da-1637-759d-a8ae-685d80d3efb0';
+    const jdoe = () => {
+      return {
+        'entity-type': 'user',
+        id: UID,
+        name: 'jdoe',
+        properties: { username: 'jdoe' },
+        isAdministrator: false,
+      };
+    };
+
+    test('should recognize the initiator username as the current user', () => {
+      element.currentUser = jdoe();
+      expect(element._isCurrentUser('jdoe')).to.be.true;
+      expect(element._isCurrentUser(UID)).to.be.false;
+      expect(element._isCurrentUser('john')).to.be.false;
+    });
+
+    test('should fall back to properties.username when the user entity has no name', () => {
+      element.currentUser = { 'entity-type': 'user', id: UID, properties: { username: 'jdoe' } };
+      expect(element._isCurrentUser('jdoe')).to.be.true;
+    });
+
+    test('should recognize an initiator given as a user entity', () => {
+      element.currentUser = jdoe();
+      expect(element._isCurrentUser(jdoe())).to.be.true;
+      expect(element._isCurrentUser({ 'entity-type': 'user', id: 'other-uid', name: 'john' })).to.be.false;
+    });
+
+    test('should let the initiator abandon the workflow', () => {
+      element.currentUser = jdoe();
+      expect(element._hasPermissionToAbandon('jdoe')).to.be.true;
+      expect(element._hasPermissionToAbandon('john')).to.be.false;
+    });
+
+    test('should label the workflow as started by the current user', () => {
+      element.currentUser = jdoe();
+      expect(element._labelForInitiatedWf({ initiator: 'jdoe', title: 'wf' })).to.equal(
+        'documentPage.initiated.workflow.currentUser',
+      );
+      expect(element._labelForInitiatedWf({ initiator: 'john', title: 'wf' })).to.equal(
+        'documentPage.initiated.workflow',
+      );
+    });
+
+    suite('rendering', () => {
+      const workflowBar = () => element.shadowRoot.querySelector('.bar.workflow');
+      const showWorkflowStartedBy = async (initiator) => {
+        // The initiator's nuxeo-user-tag links to the user page, which needs the app router: keep it out of the test.
+        sinon.stub(customElements.get('nuxeo-user-tag').prototype, '_href').returns('');
+        sinon.stub(element.$.user, 'get').resolves({ 'entity-type': 'user', id: 'other-uid', name: initiator });
+        element.currentUser = jdoe();
+        element.document = {
+          uid: 'doc',
+          contextParameters: { runningWorkflows: [{ id: 'wf1', initiator, title: 'wf' }] },
+        };
+        await element._initiatorsChain;
+        await flush();
+      };
+
+      test('should show the Abandon button and the "you" label to the initiator', async () => {
+        await showWorkflowStartedBy('jdoe');
+        const bar = workflowBar();
+        expect(bar).to.exist;
+        expect(bar.querySelector('paper-button')).to.exist;
+        expect(bar.querySelector('.item span').textContent.trim()).to.equal(
+          'documentPage.initiated.workflow.currentUser',
+        );
+        expect(bar.querySelector('nuxeo-user-tag')).to.not.exist;
+      });
+
+      test('should hide the Abandon button and show the initiator to another user', async () => {
+        await showWorkflowStartedBy('john');
+        const bar = workflowBar();
+        expect(bar).to.exist;
+        expect(bar.querySelector('paper-button')).to.not.exist;
+        expect(bar.querySelector('.item span').textContent.trim()).to.equal('documentPage.initiated.workflow');
+        expect(bar.querySelector('nuxeo-user-tag')).to.exist;
+      });
     });
   });
 
