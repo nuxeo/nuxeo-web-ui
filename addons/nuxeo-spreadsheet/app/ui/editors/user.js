@@ -17,6 +17,7 @@ All Hyland product names are registered or unregistered trademarks of Hyland Sof
  */
 import { Select2Editor } from './select2';
 import { Operation } from '../../nuxeo/rpc/operation';
+import { getEntityKey } from './user-key';
 
 // label helper for user entries
 function getUserLabel(entry) {
@@ -94,11 +95,12 @@ class UserEditor extends Select2Editor {
     super.saveValue([[value]], ctrlDown);
   }
 
-  // Build the prefixed id for an item (object or raw id)
+  // Build the prefixed id for an item (object or raw id).
+  // Entities are keyed on their name, not on their id (WEBUI-2483).
   getEntryId(item) {
     if (!item) return item;
     if (item['entity-type']) {
-      return `${item['entity-type']}:${item.id}`;
+      return getEntityKey(item);
     }
     // prefer prefixed_id if present; otherwise use id
     return item.prefixed_id || item.id || item;
@@ -109,9 +111,7 @@ class UserEditor extends Select2Editor {
     // entry from server may already have id/displayLabel/text props
     const label = entry.displayLabel || entry.text || getUserLabel(entry);
 
-    const prefixedId = entry['entity-type']
-      ? `${entry['entity-type']}:${entry.id}`
-      : entry.prefixed_id || entry.id || null;
+    const prefixedId = entry['entity-type'] ? getEntityKey(entry) : entry.prefixed_id || entry.id || null;
 
     if (prefixedId) {
       this.cellLabels[prefixedId] = this.cellLabels[prefixedId] || label;
@@ -125,7 +125,7 @@ class UserEditor extends Select2Editor {
     const data = evt.params != null ? evt.params.data : undefined;
     if (!data) return;
 
-    const prefixedId = data.prefixed_id || (data['entity-type'] ? `${data['entity-type']}:${data.id}` : data.id);
+    const prefixedId = data.prefixed_id || (data['entity-type'] ? getEntityKey(data) : data.id);
 
     if (!prefixedId) return;
 
@@ -154,9 +154,7 @@ class UserEditor extends Select2Editor {
     // also used by Select2 to render chosen items — ensure we return a string label
     const label = entry.text || entry.displayLabel || getUserLabel(entry);
 
-    const prefixedId = entry['entity-type']
-      ? `${entry['entity-type']}:${entry.id}`
-      : entry.prefixed_id || entry.id || null;
+    const prefixedId = entry['entity-type'] ? getEntityKey(entry) : entry.prefixed_id || entry.id || null;
     if (prefixedId) {
       this.cellLabels[prefixedId] = this.cellLabels[prefixedId] || label;
     }
@@ -187,7 +185,7 @@ function UserRenderer(instance, td, row, col, prop, value, cellProperties) {
 
     arguments[5] = items
       .map((u) => {
-        const key = u['entity-type'] ? `${u['entity-type']}:${u.id}` : u.id || u;
+        const key = u['entity-type'] ? getEntityKey(u) : u.id || u;
         return labels[key] || key.replace(/^.*:/, '');
       })
       .join(', ');
