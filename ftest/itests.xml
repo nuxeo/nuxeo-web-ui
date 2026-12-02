@@ -9,20 +9,38 @@
   </unzip>
   <import file="${out.dir}/nuxeo-ftest.xml" />
 
+  <!-- LTS 2027 has no embedded search engine. The test server uses the OpenSearch 3 client against an
+       OpenSearch 3 server: CI starts one next to it (ftest.yaml, cross-repo.yaml); locally, run
+       docker run -d -p 9200:9200 -e discovery.type=single-node -e DISABLE_SECURITY_PLUGIN=true opensearchproject/opensearch:3.7.0
+       or pass -Dftest.opensearch.server=<url> to use another one. -->
+  <property name="ftest.opensearch.server" value="http://localhost:9200" />
+
   <property name="mp.install" value="file:${out.dir}/nuxeo-web-ui-marketplace-${maven.project.version}.zip,
     file:${out.dir}/nuxeo-web-ui-marketplace-itests-${maven.project.version}.zip,
     file:${out.dir}/nuxeo-csv-package-${nuxeo.platform.version}.zip,
-    file:${out.dir}/nuxeo-search-client-opensearch1-package-${nuxeo.platform.version}.zip,
-    file:${out.dir}/nuxeo-opensearch1-embed-package-${nuxeo.platform.version}.zip"/>
+    file:${out.dir}/nuxeo-search-client-opensearch3-package-${nuxeo.platform.version}.zip"/>
 
   <target name="prepare-environment" depends="_init,prepare-db,prepare-tomcat">
     <copy todir="${out.dir}">
       <artifact:file key="org.nuxeo.web.ui:nuxeo-web-ui-marketplace::zip" />
       <artifact:file key="org.nuxeo.web.ui:nuxeo-web-ui-marketplace-itests::zip" />
       <artifact:file key="org.nuxeo.packages:nuxeo-csv-package::zip" />
-      <artifact:file key="org.nuxeo.packages:nuxeo-search-client-opensearch1-package::zip" />
-      <artifact:file key="org.nuxeo.packages:nuxeo-opensearch1-embed-package::zip" />
+      <artifact:file key="org.nuxeo.packages:nuxeo-search-client-opensearch3-package::zip" />
     </copy>
+    <antcall target="set-conf">
+      <param name="name" value="nuxeo.opensearch3.client.server" />
+      <param name="value" value="${ftest.opensearch.server}" />
+    </antcall>
+    <!-- A single-node test cluster cannot allocate replicas, and one shard keeps result scoring and
+         ordering deterministic across runs. -->
+    <antcall target="set-conf">
+      <param name="name" value="nuxeo.search.client.default.opensearch3.settings.numberOfReplicas" />
+      <param name="value" value="0" />
+    </antcall>
+    <antcall target="set-conf">
+      <param name="name" value="nuxeo.search.client.default.opensearch3.settings.numberOfShards" />
+      <param name="value" value="1" />
+    </antcall>
   </target>
 
   <target name="run-tests" depends="_init">
@@ -33,7 +51,7 @@
       <arg value="install" />
     </exec>
     <exec executable="${cmd.npm}" dir="../" failonerror="true">
-      <env key="NUXEO_PACKAGES" value="nuxeo-csv nuxeo-search-client-opensearch1 nuxeo-opensearch1-embed-package"/>
+      <env key="NUXEO_PACKAGES" value="nuxeo-csv nuxeo-search-client-opensearch3"/>
       <arg value="run" />
       <arg value="ftest" />
     </exec>

@@ -33,9 +33,9 @@ env:
   REGISTRY: docker-internal.packages.nuxeo.com
   REPOSITORY: nuxeo/nuxeo-web-ui
   # Base Nuxeo server image tag; nuxeo-docker-build pulls docker-private.packages.nuxeo.com/nuxeo/nuxeo:<tag>.
-  # TEMP-2027-PLATFORM: image of the platform alignment build. Java 25 code cannot run on the 2025 image;
-  # move to the stable (or a moving 2027) tag with the stable build (WEBUI-2456).
-  BASE_IMAGE_TAG: '2027.0.210'
+  # TEMP-2027-PLATFORM: image of the latest stable platform build (not the final one). Java 25 code cannot
+  # run on the 2025 image; move to the final (or a moving 2027) tag with the final build (WEBUI-2456).
+  BASE_IMAGE_TAG: '2027.0.237'
 
 jobs:
   id:
