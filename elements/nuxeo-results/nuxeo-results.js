@@ -492,10 +492,12 @@ Polymer({
       computed: '_computeLayoutPrefsKey(prefsScope, prefsLayout, document, _prefsHost)',
     },
 
-    // where the user's column changes apply: 'all' documents of the layout, or this 'document' only
+    // Where the user chose to apply column changes: 'all' documents of the layout, or this 'document' only. null while
+    // nothing is chosen: the default, "This document only", is shown, and the document shows the columns shared by the
+    // layout until the user first changes which columns are shown.
     _settingsScope: {
       type: String,
-      value: 'all',
+      value: null,
     },
 
     __hasBackendDocPrefs: {
@@ -1085,6 +1087,7 @@ Polymer({
         // Snapshot the context now: the view may restore another document's prefs before the debounce fires
         const layoutKey = this._layoutPrefsKey;
         const documentOnly = Boolean(layoutKey) && this._settingsScope === 'document';
+        const allDocuments = Boolean(layoutKey) && this._settingsScope === 'all';
         const docKey = this._getDocResultsPrefsKey();
         const docPath = this.document.path;
         const storageName = this._localStorageName;
@@ -1094,7 +1097,7 @@ Polymer({
         this._debounceSave('_docPrefsSaveDebouncer', () => {
           const visibilityChanged = this.__visibilityChanged === docPath;
           this.__visibilityChanged = null;
-          // Save to backend (primary): for this document only when the user chose so, otherwise shared by the layout
+          // Save to backend (primary): the columns shown are shared by the layout only once the user chose so
           if (layoutKey && this._getScopeVersion(docPath, docKey) !== scopeVersion) {
             // the user changed where column changes apply since then, which saved the columns shown at that time
             return;
@@ -1102,15 +1105,23 @@ Polymer({
           let save;
           if (documentOnly) {
             save = this.saveDocPrefs(docPath, docKey, this._markDocumentOnly(settings));
-          } else if (layoutKey) {
+          } else if (allDocuments) {
             // the columns shown are shared by the layout; width, order, sort and filters stay with this document
             const shared = this._visibilityOnly(settings);
             const shareColumns = visibilityChanged && this._sharedPrefsChanged(layoutKey, shared);
             save = Promise.all([
               shareColumns ? this.saveLayoutPrefs(layoutKey, shared) : null,
-              this.saveDocPrefs(docPath, docKey, settings),
+              this.saveDocPrefs(docPath, docKey, this._markAllDocuments(settings)),
             ]);
+          } else if (layoutKey && visibilityChanged) {
+            // Nothing chosen yet, so the default, "This document only", applies: the document showed the shared
+            // columns until now, and keeps its own from this first change of the columns shown. Chosen at once, so a
+            // save right after it, e.g. a resize, keeps the mark; a failed save is told to the user, as any other.
+            this._chooseDocumentOnly(docPath);
+            save = this.saveDocPrefs(docPath, docKey, this._markDocumentOnly(settings));
           } else {
+            // Prefs kept by the document alone (e.g. `prefs-scope="document"`), or a resize, reorder, sort or filter
+            // of a document that has chosen nothing yet, which keeps showing the columns shared by the layout.
             save = this.saveDocPrefs(docPath, docKey, settings);
           }
           save
@@ -1163,8 +1174,8 @@ Polymer({
     }
   },
 
-  // Only a change of the columns shown is shared: a resize, reorder, sort or filter is not. It is told by comparing with
-  // what was shown for this document; otherwise it is not known what the user changed.
+  // Only a change of the columns shown is shared: a resize, reorder, sort or filter is not. It is told by comparing
+  // with what was shown for this document; otherwise it is not known what the user changed.
   _trackShownVisibility(docPath, settings) {
     if (this.__restoringLocal) {
       // the restored settings replace a change still to be saved, which is then not shared either
@@ -1801,8 +1812,8 @@ Polymer({
     }
   },
 
-  // Whether the table settings differ from saved ones (the "This document only" mark aside). Column changes in the
-  // open settings dialog count, as the table shows them at once.
+  // Whether the table settings differ from saved ones (the scope mark aside). Column changes in the open settings
+  // dialog count, as the table shows them at once.
   _viewChangedSince(saved) {
     if (!this.view || !this.view.settings) {
       return false;
@@ -1885,7 +1896,8 @@ Polymer({
   },
 
   // Loads table prefs for a document context:
-  // 1. the document's own prefs, when the user chose "This document only" for it;
+  // 1. the document's own prefs, when the user chose "This document only" for it, or changed its columns shown before
+  //    choosing;
   // 2. otherwise the document's own width, order, sort and filters, with the columns shown by every document of the
   //    same layout when there are any yet;
   // 3. the defaults for whatever the document has not saved.
@@ -1897,7 +1909,7 @@ Polymer({
     // Reset state and trigger observer with empty prefs first
     this.__hasBackendDocPrefs = false;
     this.docPrefs = {};
-    this._settingsScope = 'all';
+    this._settingsScope = null;
 
     if (!enabled || !document || !document.path) {
       return undefined;
@@ -1924,6 +1936,9 @@ Polymer({
       this.docPrefs = ownPrefs;
       this.__hasBackendDocPrefs = true;
       return undefined;
+    }
+    if (this._isAllDocuments(ownPrefs)) {
+      this._settingsScope = 'all';
     }
 
     const cacheKey = this._cacheKey(userId, layoutPrefsKey);
@@ -2011,7 +2026,7 @@ Polymer({
   },
 
   // Prefs saved for one document only are marked, so they are told apart from prefs saved per document before
-  // prefs were shared by the layout.
+  // prefs were shared by the layout, or before the user chose.
   _markDocumentOnly(settings) {
     return { ...settings, scope: 'document' };
   },
@@ -2020,14 +2035,33 @@ Polymer({
     return Boolean(prefs) && prefs.scope === 'document';
   },
 
+  // Prefs saved with "All documents of this type" chosen are marked too: prefs without a mark were saved before the
+  // user chose, and show "This document only", the default.
+  _markAllDocuments(settings) {
+    return { ...settings, scope: 'all' };
+  },
+
+  _isAllDocuments(prefs) {
+    return Boolean(prefs) && prefs.scope === 'all';
+  },
+
+  // The first change of the columns shown, on a document that has chosen nothing yet, keeps them for this document
+  // only, the default. Not when the user has moved to another document since.
+  _chooseDocumentOnly(docPath) {
+    if (!this._settingsScope && this.document && this.document.path === docPath) {
+      this._settingsScope = 'document';
+    }
+  },
+
   // Shows the "Apply column changes to" choice in the column settings, when the view supports it.
-  // It is offered only when column settings are shared by the layout.
+  // It is offered only when column settings are shared by the layout. Until the user chooses, "This document only" is
+  // shown: it applies from the first change of the columns shown.
   _updateViewSettingsScope(view, layoutPrefsKey, scope) {
     if (!view || !('settingsScope' in view)) {
       return;
     }
     view.settingsScopeEnabled = Boolean(layoutPrefsKey);
-    view.settingsScope = scope || 'all';
+    view.settingsScope = scope || 'document';
   },
 
   // Counts the user's scope changes per document, so saves queued before a change can tell they are out of date.
@@ -2060,6 +2094,8 @@ Polymer({
     const isLatest = () => this._getScopeVersion(docPath, docKey) === version;
     const userId = this._getUserId();
     const shownAtChoice = this._deepClone(this.view.settings);
+    // whether the table must keep what it shows, rather than show the shared columns again
+    let keepShown = () => false;
     let save;
     if (scope === 'document') {
       // keep the current columns for this document only
@@ -2080,10 +2116,10 @@ Polymer({
         this.__visibilityChanged = docPath;
       }
       const shown = this._deepClone(this.view.settings);
-      const keepShown = () =>
+      keepShown = () =>
         Boolean((e.detail && e.detail.pendingChanges) || (source && source.pendingChanges)) ||
         this._viewChangedSince(shown);
-      save = this.saveDocPrefs(docPath, docKey, shown).then(() => {
+      save = this.saveDocPrefs(docPath, docKey, this._markAllDocuments(shown)).then(() => {
         if (!keepShown() && isLatest() && this.document && this.document.path === docPath) {
           this._loadDocPrefs(true, this.document, this._connectedUserId, this._layoutPrefsKey, keepShown);
         }
@@ -2094,9 +2130,9 @@ Polymer({
       .catch((error) => {
         // eslint-disable-next-line no-console
         console.warn('Failed to save where column changes apply', { path: docPath, scope, error });
-        // The choice was not saved: go back to the previous one, so the screen matches what is stored. Not when a newer
-        // choice was made since, nor when the columns were changed since or a newer save is queued: that save stores the
-        // columns with this choice, so keeping it keeps the screen and what is stored in step.
+        // The choice was not saved: go back to the previous one, so the screen matches what is stored. Not when a
+        // newer choice was made since, nor when the columns were changed since or a newer save is queued: that save
+        // stores the columns with this choice, so keeping it keeps the screen and what is stored in step.
         const newerSave =
           this.__docPrefsWrites != null && this.__docPrefsWrites.has(this._docCacheKey(userId, docPath, docKey));
         if (
@@ -2113,8 +2149,9 @@ Polymer({
             this.set('_settings.table', previousLocal);
             this.saveSettings();
           }
-          if (previousScope !== 'document') {
-            // picking the choice stopped the shared columns from loading: load them again
+          if (previousScope !== 'document' && !keepShown()) {
+            // Picking the choice stopped the shared columns from loading: load them again. Not over column changes
+            // pending in the dialog: they stay shown, and are saved on Done with the previous choice.
             this._loadDocPrefs(true, this.document, this._connectedUserId, this._layoutPrefsKey);
           }
         }
@@ -2238,8 +2275,8 @@ Polymer({
     this._keepShownVisibility(view, path, before);
   },
 
-  // Only the columns shown by the layout, as the document has no prefs of its own on the server: they are shown with the
-  // document's browser copy when there is one, otherwise with the table defaults.
+  // Only the columns shown by the layout, as the document has no prefs of its own on the server: they are shown with
+  // the document's browser copy when there is one, otherwise with the table defaults.
   _withLocalColumns(view, shared) {
     const local = this._settings != null ? this._settings[this.displayMode] : undefined;
     const hasLocal = Boolean(local) && Object.keys(local).length > 0;

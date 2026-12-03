@@ -596,12 +596,13 @@ suite('nuxeo-results', () => {
       results.document = null;
     });
 
-    test('_saveViewSettings saves layout prefs by default and doc prefs when document scope is requested', async () => {
+    test('_saveViewSettings shares the columns shown under all documents, not with prefs-scope document', async () => {
       results._isRestoring = false;
       results.displayMode = 'table';
       results._settings = {};
       sinon.stub(results, '_getAllGlobalPreferencesOnce').resolves({});
       results.document = { path: '/default-domain/a', type: 'Folder' };
+      results._settingsScope = 'all';
       results.view = createMockView();
       const settings = { columns: { 'dc:title': { hidden: false, width: '200px' } }, sortOrder: [] };
       results.view.settings = settings;
@@ -616,12 +617,16 @@ suite('nuxeo-results', () => {
       expect(saveLayoutStub).to.have.been.calledOnceWith('layoutPrefs.Folder', {
         columns: { 'dc:title': { hidden: false } },
       });
-      expect(saveDocStub).to.have.been.calledOnceWith('/default-domain/a', sinon.match.string, settings);
+      expect(saveDocStub).to.have.been.calledOnceWith('/default-domain/a', sinon.match.string, {
+        ...settings,
+        scope: 'all',
+      });
 
       results.prefsScope = 'document';
       results._saveViewSettings();
       await Promise.resolve();
       expect(saveDocStub).to.have.been.calledTwice;
+      expect(saveDocStub.secondCall.args[2]).to.deep.equal(settings);
       expect(saveLayoutStub).to.have.been.calledOnce;
 
       results.prefsScope = 'layout';
@@ -637,6 +642,7 @@ suite('nuxeo-results', () => {
       results.view = createMockView();
       const settings = { columns: { 'dc:title': { hidden: true } } };
       results.view.settings = settings;
+      results._settingsScope = 'all';
       markShown(results, '/default-domain/a', { columns: { 'dc:title': { hidden: false } } });
       let pending;
       sinon.stub(results, '_debounceSave').callsFake((_, fn) => {
@@ -653,7 +659,10 @@ suite('nuxeo-results', () => {
       await Promise.resolve();
 
       expect(saveLayoutStub).to.have.been.calledOnceWith('layoutPrefs.Folder', settings);
-      expect(saveDocStub).to.have.been.calledOnceWith('/default-domain/a', sinon.match.string, settings);
+      expect(saveDocStub).to.have.been.calledOnceWith('/default-domain/a', sinon.match.string, {
+        ...settings,
+        scope: 'all',
+      });
       results.document = null;
     });
 
@@ -2507,6 +2516,11 @@ suite('nuxeo-results', () => {
         results._updateViewSettingsScope(table, 'layoutPrefs.Folder', 'document');
         expect(table.settingsScopeEnabled).to.be.true;
         expect(table.settingsScope).to.equal('document');
+        results._updateViewSettingsScope(table, 'layoutPrefs.Folder', 'all');
+        expect(table.settingsScope).to.equal('all');
+        // nothing chosen yet: "This document only" is shown, the default
+        results._updateViewSettingsScope(table, 'layoutPrefs.Folder', null);
+        expect(table.settingsScope).to.equal('document');
 
         const grid = createMockView();
         results._updateViewSettingsScope(grid, 'layoutPrefs.Folder', 'document');
@@ -2526,7 +2540,7 @@ suite('nuxeo-results', () => {
         expect(allPrefsStub).to.not.have.been.called;
       });
 
-      test('a document saved before this change takes the shared columns shown, and keeps its width, order and sort', async () => {
+      test('a document saved before choosing shows the shared columns with its own width, order and sort', async () => {
         sinon
           .stub(results, '_getAllGlobalPreferencesOnce')
           .resolves({ 'layoutPrefs.Folder': '{"columns":{"dc:title":{"hidden":true},"dc:creator":{"hidden":false}}}' });
@@ -2548,7 +2562,8 @@ suite('nuxeo-results', () => {
           },
           sortOrder: [{ path: 'dc:modified', direction: 'asc' }],
         });
-        expect(results._settingsScope).to.equal('all');
+        // nothing chosen yet, so the dialog shows "This document only", the default
+        expect(results._settingsScope).to.equal(null);
       });
 
       test('column changes are saved for the document only while "This document only" is chosen', async () => {
@@ -2591,7 +2606,7 @@ suite('nuxeo-results', () => {
         });
       });
 
-      test('choosing "All documents of this type" keeps this document\'s settings, without the mark, and shows the shared columns', async () => {
+      test('choosing all documents saves the settings shown, marked so, and shows the shared columns', async () => {
         sinon.stub(results, '_getAllGlobalPreferencesOnce').resolves({});
         results.document = { path: '/default-domain/scope-e', type: 'Folder' };
         results.view = createMockView();
@@ -2610,14 +2625,19 @@ suite('nuxeo-results', () => {
 
         expect(results._settingsScope).to.equal('all');
         expect(results._settings.table).to.be.null;
-        expect(putStub).to.have.been.calledOnceWith('/default-domain/scope-e', 'documentPrefs.table', settings);
+        expect(putStub).to.have.been.calledOnceWith('/default-domain/scope-e', 'documentPrefs.table', {
+          ...settings,
+          scope: 'all',
+        });
         expect(loadStub).to.have.been.calledOnce;
       });
 
       test('tells the user when the choice cannot be saved', async () => {
         sinon.stub(results, '_getAllGlobalPreferencesOnce').resolves({});
         sinon.stub(console, 'warn');
-        results.document = { path: '/default-domain/scope-f', type: 'Folder' };
+        // a document that chose "All documents of this type"
+        results.document = { path: '/default-domain/scope-f', type: 'Folder', ...ownPrefs({ scope: 'all' }) };
+        expect(results._settingsScope).to.equal('all');
         results.view = createMockView();
         sinon.stub(results, 'saveDocPrefs').rejects({ status: 500 });
         const notifyStub = sinon.stub(results, 'notify');
@@ -2726,9 +2746,10 @@ suite('nuxeo-results', () => {
         pending();
         await new Promise((resolve) => setTimeout(resolve));
 
-        // the queued "This document only" save was dropped: only the switch wrote the entry, without the mark
+        // the queued "This document only" save was dropped: only the switch wrote the entry, with its own mark
         expect(putStub).to.have.been.calledOnceWith('/default-domain/scope-n', 'documentPrefs.table', {
           order: ['dc:title'],
+          scope: 'all',
         });
       });
 
@@ -2813,7 +2834,10 @@ suite('nuxeo-results', () => {
         expect(putGlobal).to.have.been.calledOnceWith('layoutPrefs.Folder', {
           columns: { 'dc:title': { hidden: false } },
         });
-        expect(putDoc).to.have.been.calledOnceWith('/default-domain/filters-a', 'documentPrefs.table', settings);
+        expect(putDoc).to.have.been.calledOnceWith('/default-domain/filters-a', 'documentPrefs.table', {
+          ...settings,
+          scope: 'all',
+        });
 
         // a resize or sort only: the columns shown are unchanged, so the shared columns are not written again
         results.view.settings = { ...settings, sortOrder: [{ path: 'dc:title', direction: 'desc' }] };
@@ -3064,7 +3088,10 @@ suite('nuxeo-results', () => {
         await new Promise((resolve) => setTimeout(resolve));
 
         expect(putGlobal).to.have.been.calledOnce;
-        expect(results.docPrefs).to.deep.equal({ columns: { 'dc:title': { hidden: false, filterValue: 'report' } } });
+        expect(results.docPrefs).to.deep.equal({
+          columns: { 'dc:title': { hidden: false, filterValue: 'report' } },
+          scope: 'all',
+        });
       });
 
       test('a "This document only" save finishing after a newer column change does not undo it', async () => {
@@ -3505,7 +3532,9 @@ suite('nuxeo-results', () => {
         results._isRestoring = false;
         results.displayMode = 'table';
         results._settings = {};
-        results.document = { path: '/default-domain/rollback-b', type: 'Folder' };
+        // a document that chose "All documents of this type"
+        results.document = { path: '/default-domain/rollback-b', type: 'Folder', ...ownPrefs({ scope: 'all' }) };
+        expect(results._settingsScope).to.equal('all');
         results.view = createMockView();
         results.view.settings = { columns: { 'dc:title': { hidden: false } } };
         const put = sinon.stub(results, '_putDocPreference').rejects({ status: 500 });
@@ -3574,6 +3603,258 @@ suite('nuxeo-results', () => {
         await results.saveDocPrefs('/default-domain/grid-a', 'documentPrefs.table', saved);
 
         expect(results.docPrefs).to.deep.equal(saved);
+      });
+
+      // "This document only" is the default: it applies from the first change of the columns shown
+      test('with nothing chosen yet, a document shows the shared columns under "This document only"', async () => {
+        results._connectedUserId = 'default-user-1';
+        sinon
+          .stub(results, '_getAllGlobalPreferencesOnce')
+          .resolves({ 'layoutPrefs.Folder': '{"columns":{"dc:creator":{"hidden":true}}}' });
+        results.view = createMockView({ settingsScopeEnabled: false, settingsScope: 'all' });
+
+        results.document = { path: '/default-domain/default-a', type: 'Folder' };
+        await new Promise((resolve) => setTimeout(resolve));
+
+        expect(results.docPrefs).to.deep.equal({ columns: { 'dc:creator': { hidden: true } } });
+        expect(results._settingsScope).to.equal(null);
+        // the table offers the choice, with the default selected
+        expect(results.view.settingsScopeEnabled).to.be.true;
+        expect(results.view.settingsScope).to.equal('document');
+      });
+
+      test('with nothing chosen, the first change of the columns shown is kept for this document only', async () => {
+        results._connectedUserChanged('default-user-2b', 'default-user-2a');
+        results._connectedUserId = 'default-user-2';
+        sinon.stub(results, '_getAllGlobalPreferencesOnce').resolves({});
+        results._isRestoring = false;
+        results.displayMode = 'table';
+        results._settings = {};
+        const path = '/default-domain/default-b';
+        results.document = { path, type: 'Folder' };
+        results._settingsScope = null;
+        results.view = createMockView();
+        // the user hides the Title column, shown until then
+        markShown(results, path, { columns: { 'dc:title': { hidden: false } } });
+        results.view.settings = { columns: { 'dc:title': { hidden: true, width: '120px' } } };
+        sinon.stub(results, '_debounceSave').callsFake((_, fn) => fn());
+        const putGlobal = sinon.stub(results, '_putGlobalPreference').resolves();
+        const putDoc = sinon.stub(results, '_putDocPreference').resolves();
+
+        results._saveViewSettings();
+        await new Promise((resolve) => setTimeout(resolve));
+
+        expect(putGlobal).to.not.have.been.called;
+        expect(putDoc).to.have.been.calledOnceWith(path, 'documentPrefs.table', {
+          columns: { 'dc:title': { hidden: true, width: '120px' } },
+          scope: 'document',
+        });
+        expect(results._settingsScope).to.equal('document');
+
+        // a later resize stays with this document only
+        results.view.settings = { columns: { 'dc:title': { hidden: true, width: '300px' } } };
+        results._saveViewSettings();
+        await new Promise((resolve) => setTimeout(resolve));
+        expect(putGlobal).to.not.have.been.called;
+        expect(putDoc.lastCall.args[2]).to.deep.equal({
+          columns: { 'dc:title': { hidden: true, width: '300px' } },
+          scope: 'document',
+        });
+      });
+
+      test('with nothing chosen, a resize or sort is saved for the document; shared columns still apply', async () => {
+        results._connectedUserChanged('default-user-3b', 'default-user-3a');
+        results._connectedUserId = 'default-user-3';
+        sinon.stub(results, '_getAllGlobalPreferencesOnce').resolves({});
+        results._isRestoring = false;
+        results.displayMode = 'table';
+        results._settings = {};
+        const path = '/default-domain/default-c';
+        results.document = { path, type: 'Folder' };
+        results._settingsScope = null;
+        results.view = createMockView();
+        markShown(results, path, { columns: { 'dc:title': { hidden: false } } });
+        const resized = {
+          columns: { 'dc:title': { hidden: false, width: '300px', resized: true } },
+          sortOrder: [{ path: 'dc:title', direction: 'desc' }],
+        };
+        results.view.settings = resized;
+        sinon.stub(results, '_debounceSave').callsFake((_, fn) => fn());
+        const putGlobal = sinon.stub(results, '_putGlobalPreference').resolves();
+        const putDoc = sinon.stub(results, '_putDocPreference').resolves();
+
+        results._saveViewSettings();
+        await new Promise((resolve) => setTimeout(resolve));
+
+        expect(putGlobal).to.not.have.been.called;
+        // saved without a mark, as nothing is chosen yet
+        expect(putDoc).to.have.been.calledOnceWith(path, 'documentPrefs.table', resized);
+        expect(results._settingsScope).to.equal(null);
+
+        // columns shared later by another document are still shown, with this document's own width and sort
+        await results.saveLayoutPrefs('layoutPrefs.Folder', { columns: { 'dc:title': { hidden: true } } });
+        results._loadDocPrefs(true, { path }, 'default-user-3', 'layoutPrefs.Folder');
+        expect(results._settingsScope).to.equal(null);
+        expect(results.docPrefs).to.deep.equal({
+          columns: { 'dc:title': { hidden: true, width: '300px', resized: true } },
+          sortOrder: [{ path: 'dc:title', direction: 'desc' }],
+        });
+      });
+
+      test('shared columns reach documents with nothing chosen, not those with columns of their own', async () => {
+        results._connectedUserChanged('default-user-4b', 'default-user-4a');
+        results._connectedUserId = 'default-user-4';
+        sinon.stub(results, '_getAllGlobalPreferencesOnce').resolves({});
+        results._isRestoring = false;
+        results.displayMode = 'table';
+        results._settings = {};
+        const folderA = '/default-domain/default-a4';
+        results.document = { path: folderA, type: 'Folder' };
+        results._settingsScope = 'all';
+        results.view = createMockView();
+        // in folder A, under "All documents of this type", the user hides the Author column
+        markShown(results, folderA, { columns: { 'dc:creator': { hidden: false } } });
+        results.view.settings = { columns: { 'dc:creator': { hidden: true } } };
+        sinon.stub(results, '_debounceSave').callsFake((_, fn) => fn());
+        const putGlobal = sinon.stub(results, '_putGlobalPreference').resolves();
+        sinon.stub(results, '_putDocPreference').resolves();
+        results._saveViewSettings();
+        await new Promise((resolve) => setTimeout(resolve));
+        expect(putGlobal).to.have.been.calledOnceWith('layoutPrefs.Folder', {
+          columns: { 'dc:creator': { hidden: true } },
+        });
+
+        // folder B, with nothing chosen, hides it too, under "This document only", the default
+        results._loadDocPrefs(true, { path: '/default-domain/default-b4' }, 'default-user-4', 'layoutPrefs.Folder');
+        expect(results.docPrefs).to.deep.equal({ columns: { 'dc:creator': { hidden: true } } });
+        expect(results._settingsScope).to.equal(null);
+
+        // folder E, which has columns of its own, keeps them
+        const folderE = {
+          path: '/default-domain/default-e4',
+          ...ownPrefs({ columns: { 'dc:creator': { hidden: false } }, scope: 'document' }),
+        };
+        results._loadDocPrefs(true, folderE, 'default-user-4', 'layoutPrefs.Folder');
+        expect(results.docPrefs).to.deep.equal({ columns: { 'dc:creator': { hidden: false } }, scope: 'document' });
+        expect(results._settingsScope).to.equal('document');
+
+        // folder A keeps "All documents of this type"
+        results._loadDocPrefs(true, { path: folderA }, 'default-user-4', 'layoutPrefs.Folder');
+        expect(results._settingsScope).to.equal('all');
+        expect(results.docPrefs).to.deep.equal({ columns: { 'dc:creator': { hidden: true } } });
+      });
+
+      test('all documents is kept once chosen, showing the shared columns with its own width and sort', async () => {
+        sinon
+          .stub(results, '_getAllGlobalPreferencesOnce')
+          .resolves({ 'layoutPrefs.Folder': '{"columns":{"dc:title":{"hidden":true}}}' });
+        const own = {
+          columns: { 'dc:title': { hidden: false, width: '250px' } },
+          sortOrder: [{ path: 'dc:title', direction: 'asc' }],
+          scope: 'all',
+        };
+
+        await results._loadDocPrefs(
+          true,
+          { path: '/default-domain/default-f', ...ownPrefs(own) },
+          'default-user-5',
+          'layoutPrefs.Folder',
+        );
+
+        expect(results._settingsScope).to.equal('all');
+        expect(results.docPrefs).to.deep.equal({
+          columns: { 'dc:title': { hidden: true, width: '250px' } },
+          sortOrder: [{ path: 'dc:title', direction: 'asc' }],
+        });
+      });
+
+      test('a failed "All documents of this type" with nothing chosen before goes back to the default', async () => {
+        sinon.stub(results, '_getAllGlobalPreferencesOnce').resolves({});
+        sinon.stub(console, 'warn');
+        sinon.stub(results, 'notify');
+        results.document = { path: '/default-domain/default-g', type: 'Folder' };
+        results.view = createMockView();
+        results._settings = { table: { order: ['dc:created'] } };
+        results._settingsScope = null;
+        sinon.stub(results, '_putDocPreference').rejects({ status: 500 });
+        const load = sinon.spy(results, '_loadDocPrefs');
+
+        results._onSettingsScopeSelected({ detail: { scope: 'all' } });
+        await new Promise((resolve) => setTimeout(resolve));
+
+        expect(results._settingsScope).to.equal(null);
+        expect(results._settings.table).to.deep.equal({ order: ['dc:created'] });
+        // the shared columns are shown again
+        expect(load).to.have.been.calledWith(true, results.document);
+        expect(results.notify).to.have.been.calledOnce;
+      });
+
+      test('a failed all documents choice keeps pending column changes, saved for this document on Done', async () => {
+        sinon.stub(results, '_getAllGlobalPreferencesOnce').resolves({});
+        sinon.stub(console, 'warn');
+        sinon.stub(results, 'notify');
+        results._isRestoring = false;
+        results.displayMode = 'table';
+        results._settings = {};
+        const path = '/default-domain/default-j';
+        results.document = { path, type: 'Folder' };
+        results._settingsScope = null;
+        results.view = createMockView();
+        markShown(results, path, { columns: { 'dc:title': { hidden: false } } });
+        // in the open dialog, the user hides Title, then picks "All documents of this type", which cannot be saved
+        const changed = { columns: { 'dc:title': { hidden: true } } };
+        results.view.settings = changed;
+        const putDoc = sinon.stub(results, '_putDocPreference');
+        putDoc.onFirstCall().rejects({ status: 500 });
+        putDoc.resolves();
+        const putGlobal = sinon.stub(results, '_putGlobalPreference').resolves();
+        const load = sinon.spy(results, '_loadDocPrefs');
+        sinon.stub(results, '_debounceSave').callsFake((_, fn) => fn());
+
+        results._onSettingsScopeSelected({ detail: { scope: 'all', pendingChanges: true } });
+        await new Promise((resolve) => setTimeout(resolve));
+
+        // back to nothing chosen, with the user's change still shown rather than replaced by the shared columns
+        expect(results._settingsScope).to.equal(null);
+        expect(load).to.not.have.been.called;
+        expect(results.notify).to.have.been.calledOnce;
+
+        // Done: the change is saved for this document only, the default
+        results._saveViewSettings();
+        await new Promise((resolve) => setTimeout(resolve));
+        expect(putGlobal).to.not.have.been.called;
+        expect(putDoc.lastCall.args).to.deep.equal([path, 'documentPrefs.table', { ...changed, scope: 'document' }]);
+        expect(results._settingsScope).to.equal('document');
+      });
+
+      test('the first change of the columns shown does not choose for a document shown since', async () => {
+        sinon.stub(results, '_getAllGlobalPreferencesOnce').resolves({});
+        results._isRestoring = false;
+        results.displayMode = 'table';
+        results._settings = {};
+        const path = '/default-domain/default-h';
+        results.document = { path, type: 'Folder' };
+        results._settingsScope = null;
+        results.view = createMockView();
+        markShown(results, path, { columns: { 'dc:title': { hidden: false } } });
+        results.view.settings = { columns: { 'dc:title': { hidden: true } } };
+        let pending;
+        sinon.stub(results, '_debounceSave').callsFake((_, fn) => {
+          pending = fn;
+        });
+        const putDoc = sinon.stub(results, '_putDocPreference').resolves();
+
+        results._saveViewSettings();
+        // the user moves to another folder of the same type before the change is saved
+        results.document = { path: '/default-domain/default-i', type: 'Folder' };
+        pending();
+        await new Promise((resolve) => setTimeout(resolve));
+
+        expect(putDoc).to.have.been.calledOnceWith(path, 'documentPrefs.table', {
+          columns: { 'dc:title': { hidden: true } },
+          scope: 'document',
+        });
+        expect(results._settingsScope).to.equal(null);
       });
     });
 
