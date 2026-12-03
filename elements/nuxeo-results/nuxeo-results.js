@@ -294,10 +294,11 @@ Polymer({
     name: String,
 
     /**
-     * Scope of the columns shown, as chosen in the column settings, for a document context:
-     * - `layout` (default): shared by every document displayed with the same layout (see `prefsLayout`),
-     *   so showing or hiding a column in one folder applies to all folders of the same type.
-     * - `document`: specific to the current document.
+     * Scope of the columns shown, for a document context:
+     * - `layout` (default): the column settings let the user choose where column changes apply. "This document only",
+     *   the default, keeps them for the current document; "All documents of this type" shares them with every
+     *   document displayed with the same layout (see `prefsLayout`) that has no columns of its own.
+     * - `document`: specific to the current document, without the choice.
      * Column width, order, sort and filters are always kept per document.
      */
     prefsScope: {
@@ -1095,13 +1096,14 @@ Polymer({
         const settings = this._deepClone(this.view.settings);
         this._trackShownVisibility(docPath, settings);
         this._debounceSave('_docPrefsSaveDebouncer', () => {
-          const visibilityChanged = this.__visibilityChanged === docPath;
-          this.__visibilityChanged = null;
           // Save to backend (primary): the columns shown are shared by the layout only once the user chose so
           if (layoutKey && this._getScopeVersion(docPath, docKey) !== scopeVersion) {
-            // the user changed where column changes apply since then, which saved the columns shown at that time
+            // The user changed where column changes apply since then, which saved the columns shown at that time. A
+            // change of the columns shown still to be shared, as marked by the choice, is left to the next save.
             return;
           }
+          const visibilityChanged = this.__visibilityChanged === docPath;
+          this.__visibilityChanged = null;
           let save;
           if (documentOnly) {
             save = this.saveDocPrefs(docPath, docKey, this._markDocumentOnly(settings));
@@ -1835,15 +1837,17 @@ Polymer({
 
     const cloned = this._visibilityOnly(value);
     const cacheKey = this._cacheKey(userId, key);
-    // remembered while the request is pending, so a change back to the stored columns is still written after it
-    const json = JSON.stringify(cloned);
+    // The latest write is remembered while its request is pending, so a change back to the stored columns is still
+    // written after it. Each write is told apart by itself, not by its columns: an older write of the same columns
+    // finishing first leaves it in place.
+    const write = { json: JSON.stringify(cloned) };
     this.__queuedLayoutPrefs = this.__queuedLayoutPrefs || new Map();
-    this.__queuedLayoutPrefs.set(cacheKey, json);
+    this.__queuedLayoutPrefs.set(cacheKey, write);
     try {
       await this._putGlobalPreference(key, cloned);
       __globalPrefsCache.set(cacheKey, cloned);
     } finally {
-      if (this.__queuedLayoutPrefs.get(cacheKey) === json) {
+      if (this.__queuedLayoutPrefs.get(cacheKey) === write) {
         this.__queuedLayoutPrefs.delete(cacheKey);
       }
     }
@@ -2094,8 +2098,13 @@ Polymer({
     const isLatest = () => this._getScopeVersion(docPath, docKey) === version;
     const userId = this._getUserId();
     const shownAtChoice = this._deepClone(this.view.settings);
-    // whether the table must keep what it shows, rather than show the shared columns again
-    let keepShown = () => false;
+    // Whether the table must keep what it shows rather than show the shared columns again: with column changes pending
+    // in the open dialog, or made since the choice. The dialog and the table are checked each time, as the user may
+    // change a column meanwhile, and even close the dialog.
+    const source = e.composedPath != null ? e.composedPath()[0] : undefined;
+    const keepShown = () =>
+      Boolean((e.detail && e.detail.pendingChanges) || (source && source.pendingChanges)) ||
+      this._viewChangedSince(shownAtChoice);
     let save;
     if (scope === 'document') {
       // keep the current columns for this document only
@@ -2108,18 +2117,12 @@ Polymer({
         this.saveSettings();
       }
       // With column changes pending in the open dialog, keep what is shown: closing it saves those columns for all
-      // documents of the type. Otherwise show the shared columns again once saved. The dialog and the table are
-      // checked again then, as the user may have changed a column meanwhile, and even closed the dialog.
-      const source = e.composedPath != null ? e.composedPath()[0] : undefined;
+      // documents of the type. Otherwise show the shared columns again once saved.
       if (e.detail && e.detail.pendingChanges) {
         // the columns shown when the dialog closes are shared, even if the change is undone meanwhile
         this.__visibilityChanged = docPath;
       }
-      const shown = this._deepClone(this.view.settings);
-      keepShown = () =>
-        Boolean((e.detail && e.detail.pendingChanges) || (source && source.pendingChanges)) ||
-        this._viewChangedSince(shown);
-      save = this.saveDocPrefs(docPath, docKey, this._markAllDocuments(shown)).then(() => {
+      save = this.saveDocPrefs(docPath, docKey, this._markAllDocuments(shownAtChoice)).then(() => {
         if (!keepShown() && isLatest() && this.document && this.document.path === docPath) {
           this._loadDocPrefs(true, this.document, this._connectedUserId, this._layoutPrefsKey, keepShown);
         }
@@ -2228,7 +2231,7 @@ Polymer({
     const cacheKey = this._cacheKey(this._getUserId(), layoutKey);
     const queued = this.__queuedLayoutPrefs != null ? this.__queuedLayoutPrefs.get(cacheKey) : undefined;
     if (queued !== undefined) {
-      return queued !== JSON.stringify(shared);
+      return queued.json !== JSON.stringify(shared);
     }
     const cached = __globalPrefsCache.get(cacheKey);
     return !cached || JSON.stringify(cached) !== JSON.stringify(shared);
