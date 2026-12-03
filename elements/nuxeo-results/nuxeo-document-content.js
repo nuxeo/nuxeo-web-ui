@@ -315,8 +315,9 @@ Polymer({
 
   properties: {
     /**
-     * Where the columns shown are kept: `layout` (default, shared by every document of the type) or `document`
-     * (per document). Width, order, sort and filters are always per document. Passed to `nuxeo-results`.
+     * Where the columns shown are kept: `layout` (default) lets the user choose, in the column settings, between this
+     * document only (the default) and every document of the type; `document` keeps them per document, without the
+     * choice. Width, order, sort and filters are always per document. Passed to `nuxeo-results`.
      */
     prefsScope: {
       type: String,

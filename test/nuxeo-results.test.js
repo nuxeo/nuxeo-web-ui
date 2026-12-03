@@ -2492,6 +2492,15 @@ suite('nuxeo-results', () => {
         };
       };
 
+      // Lets the document's prefs load and be applied, as on a page that has settled before the user acts, so a
+      // column change made by a test is not replaced by prefs applied late on a busy machine.
+      const settle = async () => {
+        await new Promise((resolve) => setTimeout(resolve));
+        if (results._applyDocPrefsDebouncer) {
+          results._applyDocPrefsDebouncer.flush();
+        }
+      };
+
       setup(() => {
         results.name = 'table';
         results._connectedUserId = 'scope-user';
@@ -2639,6 +2648,7 @@ suite('nuxeo-results', () => {
         results.document = { path: '/default-domain/scope-f', type: 'Folder', ...ownPrefs({ scope: 'all' }) };
         expect(results._settingsScope).to.equal('all');
         results.view = createMockView();
+        await settle();
         sinon.stub(results, 'saveDocPrefs').rejects({ status: 500 });
         const notifyStub = sinon.stub(results, 'notify');
 
@@ -3536,6 +3546,7 @@ suite('nuxeo-results', () => {
         results.document = { path: '/default-domain/rollback-b', type: 'Folder', ...ownPrefs({ scope: 'all' }) };
         expect(results._settingsScope).to.equal('all');
         results.view = createMockView();
+        await settle();
         results.view.settings = { columns: { 'dc:title': { hidden: false } } };
         const put = sinon.stub(results, '_putDocPreference').rejects({ status: 500 });
         let pending;
@@ -3774,8 +3785,10 @@ suite('nuxeo-results', () => {
         sinon.stub(results, 'notify');
         results.document = { path: '/default-domain/default-g', type: 'Folder' };
         results.view = createMockView();
+        await settle();
+        expect(results._settingsScope).to.equal(null);
+        // the document's browser copy when the user picks
         results._settings = { table: { order: ['dc:created'] } };
-        results._settingsScope = null;
         sinon.stub(results, '_putDocPreference').rejects({ status: 500 });
         const load = sinon.spy(results, '_loadDocPrefs');
 
@@ -3798,8 +3811,9 @@ suite('nuxeo-results', () => {
         results._settings = {};
         const path = '/default-domain/default-j';
         results.document = { path, type: 'Folder' };
-        results._settingsScope = null;
         results.view = createMockView();
+        await settle();
+        expect(results._settingsScope).to.equal(null);
         markShown(results, path, { columns: { 'dc:title': { hidden: false } } });
         // in the open dialog, the user hides Title, then picks "All documents of this type", which cannot be saved
         const changed = { columns: { 'dc:title': { hidden: true } } };
@@ -3855,6 +3869,94 @@ suite('nuxeo-results', () => {
           scope: 'document',
         });
         expect(results._settingsScope).to.equal(null);
+      });
+
+      test('a save queued before choosing all documents leaves the columns shown to be shared on Done', async () => {
+        results._connectedUserId = 'stale-share';
+        sinon.stub(results, '_getAllGlobalPreferencesOnce').resolves({});
+        results._isRestoring = false;
+        results.displayMode = 'table';
+        results._settings = {};
+        const path = '/default-domain/stale-share';
+        // a document using its own columns, which differ from the shared ones
+        const own = { columns: { 'dc:title': { hidden: true } } };
+        results.document = { path, type: 'Folder', ...ownPrefs({ ...own, scope: 'document' }) };
+        expect(results._settingsScope).to.equal('document');
+        results.view = createMockView();
+        await settle();
+        markShown(results, path, own);
+        sinon.stub(results, '_putDocPreference').resolves();
+        sinon.stub(results, '_loadDocPrefs');
+        const saveLayoutStub = sinon.stub(results, 'saveLayoutPrefs').resolves();
+        let pending;
+        sinon.stub(results, '_debounceSave').callsFake((_, fn) => {
+          pending = fn;
+        });
+
+        // a resize still to be saved; then, in the dialog, show Title, pick all documents and hide Title again
+        results.view.settings = { columns: { 'dc:title': { hidden: true, width: '300px' } } };
+        results._saveViewSettings();
+        const resizeSave = pending;
+        results.view.settings = { columns: { 'dc:title': { hidden: false, width: '300px' } } };
+        results._onSettingsScopeSelected({ detail: { scope: 'all', pendingChanges: true } });
+        await new Promise((resolve) => setTimeout(resolve));
+        resizeSave();
+        results.view.settings = { columns: { 'dc:title': { hidden: true, width: '300px' } } };
+        // Done
+        results._saveViewSettings();
+        pending();
+        await new Promise((resolve) => setTimeout(resolve));
+
+        expect(saveLayoutStub).to.have.been.calledOnceWith('layoutPrefs.Folder', own);
+      });
+
+      test('a failed "This document only" keeps column changes pending in the dialog', async () => {
+        sinon.stub(results, '_getAllGlobalPreferencesOnce').resolves({});
+        sinon.stub(console, 'warn');
+        sinon.stub(results, 'notify');
+        // a document that chose "All documents of this type"
+        results.document = { path: '/default-domain/rollback-pending', type: 'Folder', ...ownPrefs({ scope: 'all' }) };
+        expect(results._settingsScope).to.equal('all');
+        results.view = createMockView();
+        await settle();
+        // in the open dialog, the user hides Title, then picks "This document only", which cannot be saved
+        const changed = { columns: { 'dc:title': { hidden: true } } };
+        results.view.settings = changed;
+        sinon.stub(results, '_putDocPreference').rejects({ status: 500 });
+        const load = sinon.spy(results, '_loadDocPrefs');
+
+        results._onSettingsScopeSelected({ detail: { scope: 'document', pendingChanges: true } });
+        await new Promise((resolve) => setTimeout(resolve));
+
+        // back to all documents, with the change still shown, to be saved on Done
+        expect(results._settingsScope).to.equal('all');
+        expect(load).to.not.have.been.called;
+        expect(results.view.settings).to.deep.equal(changed);
+        expect(results.notify).to.have.been.calledOnce;
+      });
+
+      test('repeated changes of the shared columns while saves are slow: the latest one counts', async () => {
+        results._connectedUserChanged('toggle-b', 'toggle-a');
+        results._connectedUserId = 'toggle';
+        const key = 'layoutPrefs.Folder';
+        const shown = { columns: { 'dc:title': { hidden: false } } };
+        const hidden = { columns: { 'dc:title': { hidden: true } } };
+        const finish = [];
+        sinon.stub(results, '_putGlobalPreference').callsFake(() => new Promise((resolve) => finish.push(resolve)));
+
+        // hide, show and hide again, while the saves are slow
+        const saves = [hidden, shown, hidden].map((columns) => results.saveLayoutPrefs(key, columns));
+        finish[0]();
+        await saves[0];
+        finish[1]();
+        await saves[1];
+        // the last hide is still being saved: showing the column again must be written after it
+        expect(results._sharedPrefsChanged(key, shown)).to.be.true;
+        expect(results._sharedPrefsChanged(key, hidden)).to.be.false;
+        finish[2]();
+        await saves[2];
+        expect(results._sharedPrefsChanged(key, hidden)).to.be.false;
+        expect(results._sharedPrefsChanged(key, shown)).to.be.true;
       });
     });
 
