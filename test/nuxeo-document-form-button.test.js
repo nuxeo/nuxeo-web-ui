@@ -188,4 +188,41 @@ suite('nuxeo-document-form-button', () => {
       expect(closeDialogStub).not.to.have.been.called;
     });
   });
+
+  suite('lifecycle (WEBUI-2411)', () => {
+    test('uses the legacy attached/detached hooks so the behaviors lifecycle runs', () => {
+      const info = customElements.get('nuxeo-document-form-button').generatedFrom;
+      expect(info.attached).to.be.a('function');
+      expect(info.detached).to.be.a('function');
+      // a connectedCallback/disconnectedCallback declared in the Polymer({}) object would replace Polymer's own
+      expect(info.connectedCallback).to.be.undefined;
+      expect(info.disconnectedCallback).to.be.undefined;
+    });
+
+    test('follows a locale change (I18nBehavior listener is registered on attach)', async () => {
+      const original = window.nuxeo.I18n.translate;
+      const translate = (key) => `LOCALE:${key}`;
+      const fresh = await fixture(html`<nuxeo-document-form-button></nuxeo-document-form-button>`);
+      try {
+        window.nuxeo.I18n.translate = translate;
+        document.dispatchEvent(new Event('i18n-locale-loaded'));
+        expect(fresh.i18n).to.equal(translate);
+      } finally {
+        window.nuxeo.I18n.translate = original;
+      }
+    });
+
+    test('removes its document keydown listener when detached', async () => {
+      const fresh = await fixture(html`<nuxeo-document-form-button></nuxeo-document-form-button>`);
+      const handler = fresh._boundDialogKeydown;
+      expect(handler).to.be.a('function');
+      const remove = sinon.spy(document, 'removeEventListener');
+      try {
+        fresh.parentNode.removeChild(fresh);
+        expect(remove).to.have.been.calledWith('keydown', handler, true);
+      } finally {
+        remove.restore();
+      }
+    });
+  });
 });
