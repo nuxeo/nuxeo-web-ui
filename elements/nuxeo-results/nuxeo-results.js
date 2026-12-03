@@ -1169,6 +1169,9 @@ Polymer({
         const destination = this._docPrefsDestination(docPath, docKey);
         const docSettings = documentOnly ? this._markDocumentOnly(settings) : settings;
         this._rememberLatestTableSettings(destination, docSettings);
+        // what the table shows now, for this document: later changes the table does not report are compared with it
+        this.__reportedView = { destination, settings: JSON.stringify(settings) };
+        const isShown = () => !!this.document && this.document.path === docPath;
         this._trackShownVisibility(docPath, settings);
         this._debounceSaveTo('_docPrefsSaveDebouncer', destination, () => {
           const visibilityChanged = this.__visibilityChanged === docPath;
@@ -1196,7 +1199,7 @@ Polymer({
             .then(() => {
               this._columnSettingsSaved();
               // Sync to localStorage on success (fallback cache)
-              this._syncTableSettings(storageName, settings, destination, docSettings);
+              this._syncTableSettings(storageName, settings, destination, docSettings, isShown());
             })
             .catch((error) => {
               // eslint-disable-next-line no-console
@@ -1207,7 +1210,7 @@ Polymer({
               });
               // Fallback: save to localStorage even if backend fails. The local copy is kept per document (`name`),
               // so with layout scope a failed save applies to this document only, until a later save succeeds.
-              this._syncTableSettings(storageName, settings, destination, docSettings);
+              this._syncTableSettings(storageName, settings, destination, docSettings, isShown());
               this._notifyColumnSettingsSaveFailed();
             });
         });
@@ -1264,12 +1267,15 @@ Polymer({
   // Keeps a browser copy of the table settings for the document they were changed on.
   // If the user has already moved to another document, that document's copy is left alone.
   // Not when the table changed there since the save (`saved` is what it stored): the save of that change updates the
-  // copy (WEBUI-2178).
-  _syncTableSettings(storageName, settings, destination, saved) {
+  // copy. Nor when the same copy now holds another document, shown by the same results since (WEBUI-2178).
+  _syncTableSettings(storageName, settings, destination, saved, stillShown) {
     if (destination && !this._isLatestTableSettings(destination, saved)) {
       return;
     }
     if (storageName === this._localStorageName) {
+      if (stillShown === false) {
+        return;
+      }
       this.set('_settings.table', settings);
       this.saveSettings();
       return;
@@ -1957,13 +1963,10 @@ Polymer({
     // while they are the latest settings the table reported for that document (WEBUI-2178). Another display mode (e.g.
     // grid) has no columns to compare: the saved ones are applied when the table shows again.
     const otherMode = Boolean(this.displayMode) && this.displayMode !== 'table';
-    const changedSince = !otherMode && this._viewChangedSince(cloned);
+    const destination = this._docPrefsDestination(docPath, key);
+    const changedSince = !otherMode && this._viewChangedSince(cloned) && this._viewChangedSinceReported(destination);
     const shownPath = this.document && this.document.path;
-    if (
-      this._isLatestTableSettings(this._docPrefsDestination(docPath, key), cloned) &&
-      (!shownPath || shownPath === docPath) &&
-      !changedSince
-    ) {
+    if (this._isLatestTableSettings(destination, cloned) && (!shownPath || shownPath === docPath) && !changedSince) {
       this.docPrefs = cloned;
     }
   },
@@ -1976,6 +1979,21 @@ Polymer({
     }
     const comparable = (settings) => JSON.stringify({ ...settings, scope: undefined });
     return comparable(saved) !== comparable(this._deepClone(this.view.settings));
+  },
+
+  // Whether the columns the table shows were changed for this document since the table last reported its settings, e.g.
+  // in the open settings dialog: changes it reports are told apart by `_isLatestTableSettings`. When the table last
+  // reported them for another document, what it shows was not changed for this one, e.g. it showed that document
+  // meanwhile, so a save for this document still applies (WEBUI-2178).
+  _viewChangedSinceReported(destination) {
+    const reported = this.__reportedView;
+    if (!reported) {
+      return true;
+    }
+    if (reported.destination !== destination) {
+      return false;
+    }
+    return JSON.stringify(this._deepClone(this.view.settings)) !== reported.settings;
   },
 
   // Persists the columns shown by every document with the same layout (PUT /me/preferences/<key>), and caches them.
