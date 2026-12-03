@@ -31,6 +31,8 @@ import { FormatBehavior } from '@nuxeo/nuxeo-ui-elements/nuxeo-format-behavior.j
 import { RoutingBehavior } from '@nuxeo/nuxeo-ui-elements/nuxeo-routing-behavior.js';
 import '@nuxeo/nuxeo-ui-elements/actions/nuxeo-action-button-styles.js';
 import moment from '@nuxeo/moment';
+import { config } from '@nuxeo/nuxeo-elements';
+import { calendarDayInTimezone } from '../common-utils.js';
 
 /**
 `nuxeo-audit-search`
@@ -60,6 +62,19 @@ class AuditSearch extends mixinBehaviors([FormatBehavior, RoutingBehavior], Nuxe
              always carried a scrollbar whose whole range was that gap. See
              nuxeo-collapsible-document-page. */
           height: calc(100vh - 402px - (var(--nuxeo-app-top, 0px) + var(--nuxeo-app-bottom, 0px)));
+        }
+
+        /* The table cells are stamped into this element's shadow root, so the global link styles
+           in themes/base.js never reach them and the user agent colors take over. Scoped to
+           [href] because the comment cells render a plain <a> with no href when the comment is
+           not a document reference, and those must keep the cell text color. */
+        a[href] {
+          color: var(--nuxeo-audit-link-color, #0000ee);
+          text-decoration: underline;
+        }
+
+        a[href]:visited {
+          color: var(--nuxeo-audit-link-visited-color, #551a8b);
         }
       </style>
 
@@ -261,7 +276,9 @@ class AuditSearch extends mixinBehaviors([FormatBehavior, RoutingBehavior], Nuxe
     const end = this._hasValidDate(this.endDate) && Date.parse(this.endDate);
     const refresh = !start || !end || start < end;
     if (start && end && start > end) {
-      this.startDate = moment(end).subtract(7, 'day').format('YYYY-MM-DD');
+      // A week before the end day the user sees, counted in the Web UI timezone.
+      const endDay = calendarDayInTimezone(this.endDate, config.get('timezone'));
+      this.startDate = moment(endDay, 'YYYY-MM-DD').locale('en').subtract(7, 'day').format('YYYY-MM-DD');
     }
 
     if (refresh) {
@@ -294,7 +311,9 @@ class AuditSearch extends mixinBehaviors([FormatBehavior, RoutingBehavior], Nuxe
     if (moment(comment, moment.ISO_8601).isValid()) {
       return this.formatDateTime(comment);
     }
-    return clientReason?.toLowerCase().includes('view') ? `${this.i18n('command.view')}: [${comment}]` : comment;
+    return clientReason && clientReason.toLowerCase().includes('view')
+      ? `${this.i18n('command.view')}: [${comment}]`
+      : comment;
   }
 }
 

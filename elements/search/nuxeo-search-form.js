@@ -56,7 +56,14 @@ function toHierarchicalPath(entry) {
   let current = entry;
   while (current && current.properties && current.properties.parent) {
     const parent = current.properties.parent;
-    const parentId = typeof parent === 'string' ? parent : (parent.id ?? parent?.properties?.id);
+    let parentId;
+    if (typeof parent === 'string') {
+      parentId = parent;
+    } else if (parent.id != null) {
+      parentId = parent.id;
+    } else if (parent.properties != null) {
+      parentId = parent.properties.id;
+    }
     if (!parentId) break;
     output = `${parentId}`.concat('/', `${output}`);
     current = typeof parent === 'string' ? null : parent;
@@ -386,6 +393,7 @@ Polymer({
           <nuxeo-data-list
             nx-provider="provider"
             id="list"
+            on-nuxeo-page-loaded="_queuePageLoaded"
             selected-item="{{selectedDocument}}"
             empty-label="[[i18n('searchForm.queue.noResults')]]"
             empty-label-when-filtered
@@ -775,7 +783,14 @@ Polymer({
     if (this.visible) {
       // `fetch` replaces the items with new object instances, so the previously selected
       // document has to be looked up again by uid once the new entries are in.
-      const selectedUid = restoreSelection ? this.selectedDocument?.uid : null;
+      let selectedUid = null;
+      if (restoreSelection) {
+        selectedUid = this.selectedDocument != null ? this.selectedDocument.uid : undefined;
+      }
+      if (typeof index === 'number') {
+        // An explicit index is the caller's own selection and wins over a pending replay.
+        this.__queueSelectionPending = false;
+      }
       this.$.list.fetch().then(() => {
         if (typeof index === 'number') {
           const targetIndex = this._queueIndexOf(selectedUid, index);
@@ -796,11 +811,11 @@ Polymer({
     // The tapped row carries the `selected` class from `_computedClass`, and when it is the
     // selected one `selectedDocument` is by definition that document, so no index lookup is
     // needed (the row's `index` binding sets a property, not an attribute).
-    if (!row?.classList.contains('selected')) {
+    if (!(row && row.classList.contains('selected'))) {
       return;
     }
     const doc = this.selectedDocument;
-    if (doc?.path) {
+    if (doc && doc.path) {
       e.stopPropagation();
       this._openDocument(doc);
     }
@@ -814,13 +829,13 @@ Polymer({
     if (!items) {
       return fallbackIndex;
     }
-    const index = items.findIndex((item) => item?.uid === uid);
+    const index = items.findIndex((item) => (item != null ? item.uid : undefined) === uid);
     return index > -1 ? index : fallbackIndex;
   },
 
   _navigateToQueueItem(index) {
-    const doc = this.$.list.items?.[index];
-    if (doc?.path) {
+    const doc = this.$.list.items != null ? this.$.list.items[index] : undefined;
+    if (doc && doc.path) {
       // The queue can only be toggled back on from the filters view, which always navigated away
       // to the search results, so the document has to be opened again rather than relying on the
       // selection observer, which skips a selection whose path did not change.
@@ -833,20 +848,55 @@ Polymer({
     // the displayed document - browser back/forward, a breadcrumb, a deep link, a child document
     // opened from the main content area - left the highlight on the previous document
     // (WEBUI-2301). Follow the displayed document instead.
-    if (!this.queue || !doc?.uid) {
+    if (!this.queue || !(doc && doc.uid)) {
       return;
     }
     // The list is guarded because `currentDocument` is bound from the host and can be pushed in
     // before the template is stamped, and `queue` is set as an attribute on some search forms.
-    const list = this.$?.list;
-    if (!list) {
+    // Such a form can be handed the document while still un-fetched, and an observer only runs
+    // on a change, so ask the next queue load to replay the lookup instead (WEBUI-2303).
+    if (!(this.$ && this.$.list && this.$.list.items && this.$.list.items.length)) {
+      this.__queueSelectionPending = true;
+      return;
+    }
+    // The entries are already in, so this lookup is the synchronisation a replay would have run.
+    // Spend a flag armed earlier against an empty queue, otherwise a later fetch could
+    // re-select the displayed document after a deliberate clear.
+    this.__queueSelectionPending = false;
+    this._selectCurrentDocumentInQueue();
+  },
+
+  _queuePageLoaded() {
+    // The list reports `nuxeo-page-loaded` only for a response that actually filled it: its own
+    // fetch, or the shared page provider fetching for the results view. An aborted request is not
+    // reported, so the replay cannot be spent against a queue that is still empty, and nothing here
+    // waits on a caller's promise, which a superseded or debounced fetch may never settle.
+    this._selectPendingCurrentDocument();
+  },
+
+  _selectPendingCurrentDocument() {
+    // Replay once, never after every fetch: sort, column filter and a new search each clear the
+    // selection and then fetch, and re-selecting there would fight them (WEBUI-2303). Keep it armed
+    // while the filters view is showing, since nothing can be highlighted there.
+    if (!this.__queueSelectionPending || !this.queue) {
+      return;
+    }
+    this.__queueSelectionPending = false;
+    this._selectCurrentDocumentInQueue();
+  },
+
+  _selectCurrentDocumentInQueue() {
+    // Read `currentDocument` fresh: the route may have moved on since the replay was armed.
+    const doc = this.currentDocument;
+    const list = this.$ != null ? this.$.list : undefined;
+    if (!this.queue || !(doc && doc.uid) || !list) {
       return;
     }
     // Nothing to do when the displayed document is already the selected one. This guard matters:
     // `iron-list.selectIndex` calls `clearSelection()` before selecting on a single-selection
     // list, so a redundant call would push a transient null through `selectedDocument` on every
     // navigation.
-    if (this.selectedDocument?.uid === doc.uid) {
+    if ((this.selectedDocument != null ? this.selectedDocument.uid : undefined) === doc.uid) {
       return;
     }
     const index = this._queueIndexOf(doc.uid, -1);
@@ -860,10 +910,10 @@ Polymer({
       list.clearSelection();
       list.selectIndex(index);
       // Selecting writes `selectedDocument`, which schedules `_selectedDocChanged`'s debounced
-      // navigation. This observer must only ever move the highlight: the route already shows this
-      // document. Leaving the timer armed lets it fire after a later host-driven `currentDocument`
-      // change that is not in the queue, navigating back to the stale document and overriding the
-      // external navigation.
+      // navigation. Following the route must only ever move the highlight: the route already
+      // shows this document. Leaving the timer armed lets it fire after a later host-driven
+      // `currentDocument` change that is not in the queue, navigating back to the stale document
+      // and overriding the external navigation.
       if (this.__renderDebouncer) {
         this.__renderDebouncer.cancel();
       }
@@ -1029,8 +1079,9 @@ Polymer({
   },
 
   _rehydrateDirectorySuggestionLabel(suggestion) {
-    const selectivity = suggestion?.$?.s2?._selectivity;
-    const savedValue = suggestion?.value;
+    const selectivity =
+      suggestion != null && suggestion.$ != null && suggestion.$.s2 != null ? suggestion.$.s2._selectivity : undefined;
+    const savedValue = suggestion != null ? suggestion.value : undefined;
     let ids = [];
     if (Array.isArray(savedValue)) {
       ids = savedValue.filter((id) => id !== null && id !== undefined && id !== '');
@@ -1068,7 +1119,7 @@ Polymer({
 
   _queryDirectorySuggestionEntry(suggestion, id) {
     const resource = this.$.directoryEntry;
-    if (!resource || !suggestion?.directoryName) {
+    if (!resource || !(suggestion && suggestion.directoryName)) {
       return Promise.resolve(null);
     }
     resource.path = `/directory/${encodeURIComponent(suggestion.directoryName)}/${encodeURIComponent(String(id))}`;
@@ -1108,8 +1159,8 @@ Polymer({
 
   _syncQuickFiltersFromResults(e) {
     const quickFilters =
-      (Array.isArray(e?.detail?.value) && e.detail.value) ||
-      (Array.isArray(e?.target?.quickFilters) && e.target.quickFilters) ||
+      (Array.isArray(e != null && e.detail != null ? e.detail.value : undefined) && e.detail.value) ||
+      (Array.isArray(e != null && e.target != null ? e.target.quickFilters : undefined) && e.target.quickFilters) ||
       (this.results && Array.isArray(this.results.quickFilters) && this.results.quickFilters) ||
       [];
 
