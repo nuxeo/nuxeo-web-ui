@@ -23,6 +23,7 @@ import '@polymer/paper-icon-button/paper-icon-button.js';
 import '@nuxeo/nuxeo-elements/nuxeo-connection.js';
 import '@nuxeo/nuxeo-ui-elements/nuxeo-slots.js';
 import { config } from '@nuxeo/nuxeo-elements';
+import { NotifyBehavior } from '@nuxeo/nuxeo-elements/nuxeo-notify-behavior.js';
 import { FormatBehavior } from '@nuxeo/nuxeo-ui-elements/nuxeo-format-behavior.js';
 import { RoutingBehavior } from '@nuxeo/nuxeo-ui-elements/nuxeo-routing-behavior.js';
 import '@nuxeo/nuxeo-ui-elements/nuxeo-i18n-behavior.js';
@@ -44,6 +45,8 @@ const hasSelectAllEnabled = config.get('selection.selectAllEnabled', false);
 const __globalPrefsCache = new Map();
 // session-only GET /me/preferences promise
 let __allGlobalPrefsPromise = null;
+// empty maps standing in for a failed GET /me/preferences: never cached, so a later load retries the request
+const __unavailablePrefsMaps = new WeakSet();
 
 // doc prefs cache
 const __docPrefsCache = new Map();
@@ -274,7 +277,7 @@ Polymer({
   `,
 
   is: 'nuxeo-results',
-  behaviors: [RoutingBehavior, FormatBehavior, NuxeoScrollRestoreBehavior],
+  behaviors: [RoutingBehavior, FormatBehavior, NotifyBehavior, NuxeoScrollRestoreBehavior],
 
   properties: {
     /**
@@ -289,6 +292,26 @@ Polymer({
      * Used as key for settings in local storage. Without a `name`, no settings are saved/restored.
      */
     name: String,
+
+    /**
+     * Scope of the columns shown, as chosen in the column settings, for a document context:
+     * - `layout` (default): shared by every document displayed with the same layout (see `prefsLayout`),
+     *   so showing or hiding a column in one folder applies to all folders of the same type.
+     * - `document`: specific to the current document.
+     * Column width, order, sort and filters are always kept per document.
+     */
+    prefsScope: {
+      type: String,
+      value: 'layout',
+    },
+
+    /**
+     * Identifier of the layout sharing table preferences when `prefsScope` is `layout`.
+     * Defaults to the document type combined with the element hosting this `nuxeo-results` (plus its `id`), so every
+     * document of a type shares its preferences while distinct tables keep their own. Set it to share preferences
+     * across document types reusing the same layout (e.g. a layout block).
+     */
+    prefsLayout: String,
 
     /**
      * Active display mode. If no `displayMode` is specified, it will fallback to the first display mode found.
@@ -460,6 +483,21 @@ Polymer({
       computed: '_computeShouldUseGlobalPrefs(document, nxProvider)',
     },
 
+    // identity of the table defining layout (host element + id), resolved on attach; '' when there is no host
+    _prefsHost: String,
+
+    // user preference key holding layout-scoped table prefs; empty when prefs are document-scoped
+    _layoutPrefsKey: {
+      type: String,
+      computed: '_computeLayoutPrefsKey(prefsScope, prefsLayout, document, _prefsHost)',
+    },
+
+    // where the user's column changes apply: 'all' documents of the layout, or this 'document' only
+    _settingsScope: {
+      type: String,
+      value: 'all',
+    },
+
     __hasBackendDocPrefs: {
       type: Boolean,
       value: false,
@@ -468,11 +506,13 @@ Polymer({
 
   observers: [
     '_selectAllChanged(view)',
+    '_rememberSortOrders(view, sortOptions)',
     '_updateActionContext(displayMode, nxProvider.*, nxProvider.sort.*, selectedItems, columns.*, document, view.*)',
 
     // doc prefs (auto)
-    '_loadDocPrefs(_shouldUseDocPrefs, document, _connectedUserId)',
+    '_loadDocPrefs(_shouldUseDocPrefs, document, _connectedUserId, _layoutPrefsKey)',
     '_applyDocPrefs(_shouldUseDocPrefs, docPrefs, view)',
+    '_updateViewSettingsScope(view, _layoutPrefsKey, _settingsScope)',
 
     // global prefs (auto)
     '_loadGlobalPrefs(_shouldUseGlobalPrefs, nxProvider, _connectedUserId)',
@@ -498,6 +538,13 @@ Polymer({
       this._connectedUserId = user && (user.id || user.uid || user.username);
       this._updateStorage();
     });
+  },
+
+  attached() {
+    const rootNode = this.getRootNode();
+    const host = rootNode != null ? rootNode.host : undefined;
+    // the hosting element and its own id tell apart two tables of the same kind in one layout
+    this._prefsHost = host ? [host.localName, host.id, this.id].filter(Boolean).join('.') : '';
   },
 
   /**
@@ -570,6 +617,7 @@ Polymer({
       this.unlisten(this.view, 'columns-changed', '_columnsChanged');
       this.unlisten(this.view, 'selected-items-changed', '_selectedItemsChanged');
       this.unlisten(this.view, 'settings-changed', '_saveViewSettings');
+      this.unlisten(this.view, 'settings-scope-selected', '_onSettingsScopeSelected');
     }
 
     // flush pending debounced preference save BEFORE clearing the view
@@ -638,15 +686,80 @@ Polymer({
     if (this.sortSelected && this.nxProvider) {
       const sort = {};
       sort[this.sortSelected.field] = this.sortSelected.order;
-      this.nxProvider.sort = sort;
+      this._applyUserSort(sort);
       this.fetch();
     }
   },
 
+  // Gives the page provider a sort chosen with the "Sort by" selector. With an Elements build that provides
+  // Nuxeo.UserSort (ELEMENTS-2017), the sort is recorded as the user's, so Reset Layout in the table gives the provider
+  // its sort from before back; an older build just gets the sort, as before.
+  _applyUserSort(sort) {
+    const userSort = Nuxeo.UserSort;
+    if (userSort && typeof userSort.applyUserSort === 'function') {
+      userSort.applyUserSort(this.nxProvider, sort);
+    } else {
+      this.nxProvider.sort = sort;
+    }
+  },
+
   _sortSelectedChanged(newSort, oldSort) {
-    // do not trigger fetch results when sort options are being initialized
-    if (newSort && oldSort) {
+    // do not trigger fetch results when sort options are being initialized, nor when Reset Layout puts them back
+    if (newSort && oldSort && !this.__resettingSortSelection) {
       this._sortChanged();
+    }
+  },
+
+  // The "Sort by" option sets of the results: their own, and those a view declares, which _sortOptions() still uses
+  // for the view shown.
+  _sortOptionSets() {
+    const sets = [this.sortOptions];
+    const views = (this.$.views && this.$.views.items) || [];
+    views.forEach((view) => sets.push(view.sortOptions));
+    return sets.filter((options, idx) => Array.isArray(options) && sets.indexOf(options) === idx);
+  },
+
+  // Remembers the order each "Sort by" option declares, before the user reverses it, so Reset Layout can restore it.
+  _rememberSortOrders() {
+    if (!this.__declaredSortOrders) {
+      this.__declaredSortOrders = new WeakMap();
+    }
+    this._sortOptionSets().forEach((options) => {
+      options.forEach((option) => {
+        if (option && !this.__declaredSortOrders.has(option)) {
+          this.__declaredSortOrders.set(option, option.order);
+        }
+      });
+    });
+  },
+
+  // Puts the "Sort by" selector of the grid and list views back to its default option, with the order each option
+  // declares, as on a fresh load: Reset Layout in the table already gave the results their default order
+  // (ELEMENTS-2017). Every option set gets its declared orders back, including those of a grid or list view that is not
+  // shown while the table is reset. Nothing is fetched.
+  _resetSortSelection() {
+    this._sortOptionSets().forEach((optionSet) => {
+      optionSet.forEach((option) => {
+        if (option && this.__declaredSortOrders && this.__declaredSortOrders.has(option)) {
+          option.order = this.__declaredSortOrders.get(option);
+        }
+      });
+    });
+    // The view shown may have no options of its own, e.g. the table when the grid declares them: the selection is then
+    // cleared, and the selector picks the default option again when it shows them.
+    const options = this._sortOptions();
+    const defaultOption = (Array.isArray(options) && options.find((option) => option && option.selected)) || null;
+    this.__resettingSortSelection = true;
+    try {
+      // A selector already rendered selects the option again even when it shows it, so its order arrow follows too.
+      const selector = this.shadowRoot.querySelector('nuxeo-sort-select');
+      if (selector) {
+        selector.selected = null;
+        selector.selected = defaultOption;
+      }
+      this.sortSelected = defaultOption;
+    } finally {
+      this.__resettingSortSelection = false;
     }
   },
 
@@ -708,6 +821,7 @@ Polymer({
     this.unlisten(oldView, 'columns-changed', '_columnsChanged');
     this.unlisten(oldView, 'selected-items-changed', '_selectedItemsChanged');
     this.unlisten(oldView, 'settings-changed', '_saveViewSettings');
+    this.unlisten(oldView, 'settings-scope-selected', '_onSettingsScopeSelected');
     this.unlisten(oldView, 'items-changed', '_itemsChanged');
     this.unlisten(oldView, 'quick-filters-changed', '_handleViewQuickFiltersSync');
     this.unlisten(oldView, 'select-all-active-changed', '_selectAllActiveChanged');
@@ -742,6 +856,7 @@ Polymer({
     // listen for columns, settings and selection changed
     this.listen(view, 'selected-items-changed', '_selectedItemsChanged');
     this.listen(view, 'settings-changed', '_saveViewSettings');
+    this.listen(view, 'settings-scope-selected', '_onSettingsScopeSelected');
     this.listen(view, 'items-changed', '_itemsChanged');
     this.listen(view, 'quick-filters-changed', '_handleViewQuickFiltersSync');
     this.listen(view, 'select-all-active-changed', '_selectAllActiveChanged');
@@ -783,7 +898,18 @@ Polymer({
     this.saveSettings();
     const settings = this._filterSettingsByCapabilities(view, this._settings[this.displayMode]);
     if (settings !== undefined) {
+      this._restoreLocalSettings(view, settings);
+    }
+  },
+
+  // Restores the browser copy of the settings. It may be older than the columns shared by the layout, so it is not
+  // taken as a change of the columns shown by the user.
+  _restoreLocalSettings(view, settings) {
+    this.__restoringLocal = true;
+    try {
       view.settings = settings;
+    } finally {
+      this.__restoringLocal = false;
     }
   },
 
@@ -807,7 +933,7 @@ Polymer({
       if (this._settings && view.settings) {
         const settings = this._filterSettingsByCapabilities(view, this._settings[name]);
         if (settings !== undefined) {
-          view.settings = settings;
+          this._restoreLocalSettings(view, settings);
         }
       }
       if (name === this.displayMode) {
@@ -1013,34 +1139,79 @@ Polymer({
     this.view.notifyResize();
   },
 
-  _saveViewSettings() {
-    if (this.view.settings && !this._isRestoring) {
-      this.set('_settings.displayMode', this.displayMode);
+  _saveViewSettings(e) {
+    // Reset Layout, in the layout settings dialog of the table, also gave the results their default order: put the
+    // "Sort by" selector back too. The settings the reset left are then saved as for any other change (ELEMENTS-2017).
+    if (e && e.detail && e.detail.source === 'reset-layout') {
+      this._resetSortSelection();
+    }
+    // The settings, and where they go, are taken now: the backend saves below run after a delay, by when the view, the
+    // display mode or the results shown may have changed (WEBUI-2178).
+    const { settings } = this.view;
+    const { displayMode } = this;
+    if (settings && !this._isRestoring) {
+      this.set('_settings.displayMode', displayMode);
       this.saveSettings();
 
-      const isSettingsView = this.displayMode === 'table';
+      const isSettingsView = displayMode === 'table';
 
       // ---- doc level (content views) ----
       if (isSettingsView && this.document && this.document.path) {
+        // Snapshot the context now: the view may restore another document's prefs before the debounce fires
+        const layoutKey = this._layoutPrefsKey;
+        const documentOnly = Boolean(layoutKey) && this._settingsScope === 'document';
         const docKey = this._getDocResultsPrefsKey();
-        this._debounceSave('_docPrefsSaveDebouncer', () => {
-          // Save to backend (primary)
-          this.saveDocPrefs(this.document.path, docKey, this.view.settings)
+        const docPath = this.document.path;
+        const storageName = this._localStorageName;
+        const scopeVersion = this._getScopeVersion(docPath, docKey);
+        const settings = this._deepClone(this.view.settings);
+        // what this save stores for the document, remembered as the latest table settings there (WEBUI-2178)
+        const destination = this._docPrefsDestination(docPath, docKey);
+        const docSettings = documentOnly ? this._markDocumentOnly(settings) : settings;
+        this._rememberLatestTableSettings(destination, docSettings);
+        // what the table shows now, for this document: later changes the table does not report are compared with it
+        this.__reportedView = { destination, settings: JSON.stringify(settings) };
+        const isShown = () => !!this.document && this.document.path === docPath;
+        this._trackShownVisibility(docPath, settings);
+        this._debounceSaveTo('_docPrefsSaveDebouncer', destination, () => {
+          const visibilityChanged = this.__visibilityChanged === docPath;
+          this.__visibilityChanged = null;
+          // Save to backend (primary): for this document only when the user chose so, otherwise shared by the layout
+          if (layoutKey && this._getScopeVersion(docPath, docKey) !== scopeVersion) {
+            // the user changed where column changes apply since then, which saved the columns shown at that time
+            return;
+          }
+          let save;
+          if (documentOnly) {
+            save = this.saveDocPrefs(docPath, docKey, docSettings);
+          } else if (layoutKey) {
+            // the columns shown are shared by the layout; width, order, sort and filters stay with this document
+            const shared = this._visibilityOnly(settings);
+            const shareColumns = visibilityChanged && this._sharedPrefsChanged(layoutKey, shared);
+            save = Promise.all([
+              shareColumns ? this.saveLayoutPrefs(layoutKey, shared) : null,
+              this.saveDocPrefs(docPath, docKey, settings),
+            ]);
+          } else {
+            save = this.saveDocPrefs(docPath, docKey, settings);
+          }
+          save
             .then(() => {
+              this._columnSettingsSaved();
               // Sync to localStorage on success (fallback cache)
-              this.set(`_settings.${this.displayMode}`, this.view.settings);
-              this.saveSettings();
+              this._syncTableSettings(storageName, settings, destination, docSettings, isShown());
             })
             .catch((error) => {
               // eslint-disable-next-line no-console
               console.warn('Failed to save document results preferences to backend, syncing to localStorage only', {
-                path: this.document && this.document.path,
-                key: docKey,
+                path: docPath,
+                key: layoutKey || docKey,
                 error,
               });
-              // Fallback: save to localStorage even if backend fails
-              this.set(`_settings.${this.displayMode}`, this.view.settings);
-              this.saveSettings();
+              // Fallback: save to localStorage even if backend fails. The local copy is kept per document (`name`),
+              // so with layout scope a failed save applies to this document only, until a later save succeeds.
+              this._syncTableSettings(storageName, settings, destination, docSettings, isShown());
+              this._notifyColumnSettingsSaveFailed();
             });
         });
         return;
@@ -1048,20 +1219,22 @@ Polymer({
 
       // ---- global level (search providers) ----
       if (isSettingsView && this._shouldUseGlobalPrefs) {
-        this._debounceSave('_prefsSaveDebouncer', () => {
+        const providerName = this._getProviderName(this.nxProvider);
+        const destination = this._globalPrefsDestination(providerName);
+        const isShown = () => this._getProviderName(this.nxProvider) === providerName;
+        this._rememberLatestTableSettings(destination, settings);
+        this._debounceSaveTo('_prefsSaveDebouncer', destination, () => {
           // Save to backend (primary)
-          this.saveGlobalResultsPrefs(this.view.settings)
+          this.saveGlobalResultsPrefs(settings, providerName)
             .then(() => {
               // Sync to localStorage on success (fallback cache)
-              this.set(`_settings.${this.displayMode}`, this.view.settings);
-              this.saveSettings();
+              this._syncLocalTableSettings(destination, settings, isShown());
             })
             .catch((error) => {
               // eslint-disable-next-line no-console
               console.warn('Failed to save global results preferences to backend, syncing to localStorage only', error);
               // Fallback: save to localStorage even if backend fails
-              this.set(`_settings.${this.displayMode}`, this.view.settings);
-              this.saveSettings();
+              this._syncLocalTableSettings(destination, settings, isShown());
             });
         });
         return;
@@ -1069,9 +1242,106 @@ Polymer({
 
       // ---- localStorage only (anonymous users, no backend prefs available) ----
       // This branch runs when neither doc nor global prefs are applicable
-      this.set(`_settings.${this.displayMode}`, this.view.settings);
+      this.set(`_settings.${displayMode}`, settings);
       this.saveSettings();
     }
+  },
+
+  // Only a change of the columns shown is shared: a resize, reorder, sort or filter is not. It is told by comparing with
+  // what was shown for this document; otherwise it is not known what the user changed.
+  _trackShownVisibility(docPath, settings) {
+    if (this.__restoringLocal) {
+      // the restored settings replace a change still to be saved, which is then not shared either
+      this.__visibilityChanged = null;
+      return;
+    }
+    const visibility = JSON.stringify(this._visibilityOnly(settings));
+    const shown = this.__shownVisibility;
+    if (shown != null && shown.path === docPath && shown.value !== visibility) {
+      // kept with the document, so a save for another one queued meanwhile doesn't take it as its own change
+      this.__visibilityChanged = docPath;
+    }
+    this.__shownVisibility = { path: docPath, value: visibility };
+  },
+
+  // Keeps a browser copy of the table settings for the document they were changed on.
+  // If the user has already moved to another document, that document's copy is left alone.
+  // Not when the table changed there since the save (`saved` is what it stored): the save of that change updates the
+  // copy. Nor when the same copy now holds another document, shown by the same results since (WEBUI-2178).
+  _syncTableSettings(storageName, settings, destination, saved, stillShown) {
+    if (destination && !this._isLatestTableSettings(destination, saved)) {
+      return;
+    }
+    if (storageName === this._localStorageName) {
+      if (stillShown === false) {
+        return;
+      }
+      this.set('_settings.table', settings);
+      this.saveSettings();
+      return;
+    }
+    if (!storageName) {
+      return;
+    }
+    try {
+      const stored = JSON.parse(window.localStorage.getItem(storageName)) || {};
+      stored.table = settings;
+      window.localStorage.setItem(storageName, JSON.stringify(stored));
+    } catch (error) {
+      // eslint-disable-next-line no-console
+      console.warn('Failed to sync results preferences to localStorage', { key: storageName, error });
+    }
+  },
+
+  // Tells the user once that column changes were not saved to the server, rather than on every change while it fails.
+  _notifyColumnSettingsSaveFailed() {
+    if (this.__columnSettingsSaveFailed) {
+      return;
+    }
+    this.__columnSettingsSaveFailed = true;
+    this.notify({ message: this.i18n('results.columnSettings.saveFailed') });
+  },
+
+  // A successful save ends a failure streak, so the next failure is reported again.
+  _columnSettingsSaved() {
+    this.__columnSettingsSaveFailed = false;
+  },
+
+  // Where table settings are saved: a document preference, or the global preference of a page provider (WEBUI-2178).
+  _docPrefsDestination(docPath, key) {
+    return `doc\n${docPath}\n${key}`;
+  },
+
+  _globalPrefsDestination(providerName) {
+    return `provider\n${providerName}`;
+  },
+
+  // Remembers the table settings last reported for a destination, so a save to it that ends after a newer change can
+  // tell it is outdated (WEBUI-2178).
+  _rememberLatestTableSettings(destination, settings) {
+    if (!this.__latestTableSettings) {
+      this.__latestTableSettings = {};
+    }
+    this.__latestTableSettings[destination] = JSON.stringify(settings);
+  },
+
+  // Whether table settings saved to a destination still are the latest the table reported for it. A save that ends
+  // after a newer change there must not apply its older settings to the table again, as that would undo the change,
+  // e.g. a Reset Layout; changes saved elsewhere, e.g. to another document, do not count (WEBUI-2178).
+  _isLatestTableSettings(destination, settings) {
+    const latest = this.__latestTableSettings && this.__latestTableSettings[destination];
+    return latest === undefined || latest === JSON.stringify(settings);
+  },
+
+  // Keeps the local copy of the table settings in step with a backend save, as long as the results still show where the
+  // settings were saved and the table did not change there since: the save of that change updates the copy
+  // (WEBUI-2178).
+  _syncLocalTableSettings(destination, settings, stillShown) {
+    if (!stillShown || !this._isLatestTableSettings(destination, settings)) {
+      return;
+    }
+    this.set('_settings.table', settings);
+    this.saveSettings();
   },
 
   _providerChanged(provider, oldProvider) {
@@ -1286,7 +1556,9 @@ Polymer({
 
   // Applies preferences to view by either clearing to defaults or applying saved settings.
   // Note: view.settings is a JS getter/setter, not a Polymer property, so we handle empty case explicitly.
-  _applyPrefsToView(view, prefs) {
+  // `fromDefaults`: the settings are the table defaults (with the columns shown by the layout), applied in place of the
+  // reset to defaults below, so filters and the sort are cleared as that reset does.
+  _applyPrefsToView(view, prefs, { fromDefaults = false } = {}) {
     if (!view) {
       return;
     }
@@ -1301,21 +1573,7 @@ Polymer({
         // This approach is future-proof: to add support for new customizable column properties,
         // just update the two sections marked with "EXTEND HERE" below.
 
-        // Remember each column's layout-declared width (from the `width` attribute), captured once.
-        view.columns.forEach((column) => {
-          if (
-            column &&
-            column._declaredWidth === undefined &&
-            typeof column.hasAttribute === 'function' &&
-            typeof column.getAttribute === 'function' &&
-            column.hasAttribute('width')
-          ) {
-            const declaredWidth = column.getAttribute('width');
-            if (declaredWidth) {
-              column._declaredWidth = declaredWidth;
-            }
-          }
-        });
+        this._rememberDeclaredWidths(view);
 
         /**
          * Returns the default value for a given column property.
@@ -1358,18 +1616,89 @@ Polymer({
         if (view.sortOrder && view.sortOrder.length > 0) {
           view.sortOrder = [];
         }
+
+        // A table reused from a folder that opted in must not keep saving filters/sort here (ELEMENTS-2112)
+        if (view.persistQuerySettings) {
+          view.persistQuerySettings = false;
+        }
       } else {
+        if (fromDefaults && view.columns) {
+          view.columns.forEach((column, idx) => {
+            const key = column.field || `col-${idx}`;
+            if (
+              column.filterValue &&
+              !(newSettings.columns && newSettings.columns[key] && newSettings.columns[key].filterValue)
+            ) {
+              view.set(`columns.${idx}.filterValue`, '');
+            }
+          });
+        }
         // Apply settings via the setter
         view.settings = newSettings;
+        if (fromDefaults && view.sortOrder && view.sortOrder.length > 0) {
+          view.sortOrder = [];
+        }
       }
     } finally {
       this._isRestoring = false;
     }
   },
 
+  // Remembers each column's layout-declared width (from the `width` attribute), captured once.
+  _rememberDeclaredWidths(view) {
+    (view.columns || []).forEach((column) => {
+      if (
+        column != null &&
+        column._declaredWidth === undefined &&
+        typeof column.hasAttribute === 'function' &&
+        typeof column.getAttribute === 'function' &&
+        column.hasAttribute('width')
+      ) {
+        const declaredWidth = column.getAttribute('width');
+        if (declaredWidth) {
+          column._declaredWidth = declaredWidth;
+        }
+      }
+    });
+  },
+
   // Debounces preference-saving calls (e.g., while the user is resizing/reordering columns).
   _debounceSave(debouncerField, fn, wait = 300) {
     this[debouncerField] = Debouncer.debounce(this[debouncerField], timeOut.after(wait), fn);
+  },
+
+  // Debounces a save to one destination (a document preference or a page provider): a save still waiting for another
+  // destination, e.g. the document shown before, is sent at once instead of being replaced (WEBUI-2178).
+  _debounceSaveTo(debouncerField, destination, fn) {
+    if (!this.__saveDestinations) {
+      this.__saveDestinations = {};
+    }
+    const pending = this[debouncerField];
+    if (pending && pending.isActive() && this.__saveDestinations[debouncerField] !== destination) {
+      pending.flush();
+    }
+    this.__saveDestinations[debouncerField] = destination;
+    this._debounceSave(debouncerField, fn);
+  },
+
+  // Runs the requests made with the preferences resource one after the other, reads and saves alike. A request on that
+  // resource aborts the one still on its way, and takes the path the resource has when it is sent, so two at once could
+  // lose a save or send it to the wrong document. Saves therefore also reach the backend in the order they were made. A
+  // request starts at once when none is on its way (WEBUI-2178).
+  _queuePreferencesRequest(request) {
+    const previous = this.__preferencesRequest;
+    const current = previous ? previous.then(request) : request();
+    const settled = current.then(
+      () => {},
+      () => {},
+    );
+    this.__preferencesRequest = settled;
+    settled.then(() => {
+      if (this.__preferencesRequest === settled) {
+        this.__preferencesRequest = null;
+      }
+    });
+    return current;
   },
 
   // ------------------------------
@@ -1387,28 +1716,47 @@ Polymer({
 
   // Fetches all global preferences once from the server and returns the raw preferences map { key: value, ... }.
   async _getAllGlobalPreferences() {
-    this._configureAllGlobalPreferencesResource();
-    this.$.preferences.contentType = 'application/json';
     try {
-      const raw = await this.$.preferences.get();
+      const raw = await this._queuePreferencesRequest(() => {
+        this._configureAllGlobalPreferencesResource();
+        this.$.preferences.contentType = 'application/json';
+        return this.$.preferences.get();
+      });
       return (raw && raw.preferences) || {};
     } catch (error) {
       console.error('[nuxeo-results] Failed to fetch global preferences', error);
-      return {}; // ← graceful degradation
+      // the endpoint is missing (older platform) or forbidden: that won't change during the session, so keep it
+      if (error && (error.status === 404 || error.status === 403)) {
+        return {};
+      }
+      const unavailable = {}; // ← graceful degradation: retried by the next load
+      __unavailablePrefsMaps.add(unavailable);
+      return unavailable;
     }
   },
 
   // Returns a cached in-flight promise for GET /me/preferences so multiple loads share one request per session.
+  // A failed request is not kept, so the next load retries it.
   async _getAllGlobalPreferencesOnce() {
     if (!__allGlobalPrefsPromise) {
       __allGlobalPrefsPromise = this._getAllGlobalPreferences();
     }
+    const promise = __allGlobalPrefsPromise;
     try {
-      return await __allGlobalPrefsPromise;
+      const prefsMap = await promise;
+      if (this._isUnavailablePrefsMap(prefsMap) && __allGlobalPrefsPromise === promise) {
+        __allGlobalPrefsPromise = null;
+      }
+      return prefsMap;
     } catch (e) {
       __allGlobalPrefsPromise = null;
       throw e;
     }
+  },
+
+  // Whether a preferences map stands in for a failed GET /me/preferences, and so must not be cached.
+  _isUnavailablePrefsMap(prefsMap) {
+    return __unavailablePrefsMaps.has(prefsMap);
   },
 
   // Configures the nuxeo-resource instance to PUT a single global preference key at /me/preferences/<key>.
@@ -1423,10 +1771,12 @@ Polymer({
   // Saves (PUT) a single global preference object under /me/preferences/<key> using a text/plain JSON payload.
   async _putGlobalPreference(prefKey, obj) {
     const payload = JSON.stringify(obj || {});
-    this._configureGlobalPreferencesResource(prefKey);
-    this.$.preferences.contentType = 'text/plain';
-    this.$.preferences.data = payload;
-    await this.$.preferences.put();
+    await this._queuePreferencesRequest(() => {
+      this._configureGlobalPreferencesResource(prefKey);
+      this.$.preferences.contentType = 'text/plain';
+      this.$.preferences.data = payload;
+      return this.$.preferences.put();
+    });
   },
 
   // Loads global preferences for the current provider from the /me/preferences map and caches them per user+provider.
@@ -1464,6 +1814,12 @@ Polymer({
     try {
       const prefsMap = await this._getAllGlobalPreferencesOnce();
 
+      // preferences could not be fetched: use the defaults now, without caching them, so the next load retries
+      if (this._isUnavailablePrefsMap(prefsMap)) {
+        this.globalPrefs = {};
+        return;
+      }
+
       if (!Object.hasOwn(prefsMap, providerName)) {
         const empty = {};
         __globalPrefsCache.set(cacheKey, empty);
@@ -1483,9 +1839,9 @@ Polymer({
     }
   },
 
-  // Persists global results prefs for the current provider (PUT) and updates in-session cache/state immediately.
-  async saveGlobalResultsPrefs(prefsObj) {
-    const providerName = this._getProviderName(this.nxProvider);
+  // Persists global results prefs (PUT) for the given page provider name, by default the current provider's, and updates
+  // the in-session cache, and the state when they still apply to the table shown.
+  async saveGlobalResultsPrefs(prefsObj, providerName = this._getProviderName(this.nxProvider)) {
     if (!providerName) {
       throw new Error('Cannot save global results prefs: missing nxProvider.provider');
     }
@@ -1501,7 +1857,13 @@ Polymer({
 
     const cacheKey = this._cacheKey(userId, providerName);
     __globalPrefsCache.set(cacheKey, cloned);
-    this.globalPrefs = cloned;
+    // the table gets them again only while they are its latest settings, for the provider it shows (WEBUI-2178)
+    if (
+      this._isLatestTableSettings(this._globalPrefsDestination(providerName), cloned) &&
+      providerName === this._getProviderName(this.nxProvider)
+    ) {
+      this.globalPrefs = cloned;
+    }
   },
 
   // Applies global prefs to the table view only (avoids applying to other display modes).
@@ -1561,22 +1923,23 @@ Polymer({
 
   // Saves (PUT) one doc preference key by sending a userPreferences payload to /path/<docPath>/@preferences.
   async _putDocPreference(docPath, key, obj) {
-    this._configureDocPreferencesResource(docPath);
-    this.$.preferences.contentType = 'application/json';
-
     const prefs = {};
     // store as JSON string so it matches enricher map format (string -> parse)
     prefs[key] = JSON.stringify(obj || {});
 
-    this.$.preferences.data = {
-      'entity-type': 'userPreferences',
-      preferences: prefs,
-    };
-
-    await this.$.preferences.put();
+    await this._queuePreferencesRequest(() => {
+      this._configureDocPreferencesResource(docPath);
+      this.$.preferences.contentType = 'application/json';
+      this.$.preferences.data = {
+        'entity-type': 'userPreferences',
+        preferences: prefs,
+      };
+      return this.$.preferences.put();
+    });
   },
 
-  // Persists doc-level results prefs (PUT) and updates in-session cache/state so the UI reflects it immediately.
+  // Persists doc-level results prefs (PUT) and updates the in-session cache, and the state when they still apply to the
+  // table shown, so the UI reflects it immediately.
   async saveDocPrefs(docPath, key, value) {
     if (!docPath) {
       throw new Error('Cannot save doc prefs: missing docPath');
@@ -1590,13 +1953,74 @@ Polymer({
     }
 
     const cloned = this._deepClone(value);
+    const cacheKey = this._docCacheKey(userId, docPath, key);
 
-    await this._putDocPreference(docPath, key, cloned);
+    await this._queueDocWrite(cacheKey, () => this._putDocPreference(docPath, key, cloned));
 
     // update in-session cache
-    const cacheKey = this._docCacheKey(userId, docPath, key);
     __docPrefsCache.set(cacheKey, cloned);
-    this.docPrefs = cloned;
+    // Only apply to the view if the user has not moved to another document, nor changed the columns, meanwhile, and
+    // while they are the latest settings the table reported for that document (WEBUI-2178). Another display mode (e.g.
+    // grid) has no columns to compare: the saved ones are applied when the table shows again.
+    const otherMode = Boolean(this.displayMode) && this.displayMode !== 'table';
+    const destination = this._docPrefsDestination(docPath, key);
+    const changedSince = !otherMode && this._viewChangedSince(cloned) && this._viewChangedSinceReported(destination);
+    const shownPath = this.document && this.document.path;
+    if (this._isLatestTableSettings(destination, cloned) && (!shownPath || shownPath === docPath) && !changedSince) {
+      this.docPrefs = cloned;
+    }
+  },
+
+  // Whether the table settings differ from saved ones (the "This document only" mark aside). Column changes in the
+  // open settings dialog count, as the table shows them at once.
+  _viewChangedSince(saved) {
+    if (!this.view || !this.view.settings) {
+      return false;
+    }
+    const comparable = (settings) => JSON.stringify({ ...settings, scope: undefined });
+    return comparable(saved) !== comparable(this._deepClone(this.view.settings));
+  },
+
+  // Whether the columns the table shows were changed for this document since the table last reported its settings, e.g.
+  // in the open settings dialog: changes it reports are told apart by `_isLatestTableSettings`. When the table last
+  // reported them for another document, what it shows was not changed for this one, e.g. it showed that document
+  // meanwhile, so a save for this document still applies (WEBUI-2178).
+  _viewChangedSinceReported(destination) {
+    const reported = this.__reportedView;
+    if (!reported) {
+      return true;
+    }
+    if (reported.destination !== destination) {
+      return false;
+    }
+    return JSON.stringify(this._deepClone(this.view.settings)) !== reported.settings;
+  },
+
+  // Persists the columns shown by every document with the same layout (PUT /me/preferences/<key>), and caches them.
+  // The table is updated by the save of the document's own settings that goes with it.
+  async saveLayoutPrefs(key, value) {
+    if (!key) {
+      throw new Error('Cannot save layout prefs: missing key');
+    }
+    const userId = this._getUserId();
+    if (!userId) {
+      throw new Error('Cannot save layout prefs: missing user id');
+    }
+
+    const cloned = this._visibilityOnly(value);
+    const cacheKey = this._cacheKey(userId, key);
+    // remembered while the request is pending, so a change back to the stored columns is still written after it
+    const json = JSON.stringify(cloned);
+    this.__queuedLayoutPrefs = this.__queuedLayoutPrefs || new Map();
+    this.__queuedLayoutPrefs.set(cacheKey, json);
+    try {
+      await this._putGlobalPreference(key, cloned);
+      __globalPrefsCache.set(cacheKey, cloned);
+    } finally {
+      if (this.__queuedLayoutPrefs.get(cacheKey) === json) {
+        this.__queuedLayoutPrefs.delete(cacheKey);
+      }
+    }
   },
 
   // Returns the stable preference key used to store/retrieve results table prefs on a document.
@@ -1645,39 +2069,320 @@ Polymer({
     return null;
   },
 
-  // Loads doc prefs from in-session cache or from the document enricher (defaults if none exist).
-  _loadDocPrefs(enabled, document, connectedUserId) {
+  // Loads table prefs for a document context:
+  // 1. the document's own prefs, when the user chose "This document only" for it;
+  // 2. otherwise the document's own width, order, sort and filters, with the columns shown by every document of the
+  //    same layout when there are any yet;
+  // 3. the defaults for whatever the document has not saved.
+  // `keepShown`, when given, tells whether the table must keep what it shows once the shared columns are loaded.
+  _loadDocPrefs(enabled, document, connectedUserId, layoutPrefsKey, keepShown) {
+    // Invalidate any in-flight layout prefs load started for a previous document or layout
+    this.__docPrefsLoadId = (this.__docPrefsLoadId || 0) + 1;
+    this.__docPrefsPending = false;
     // Reset state and trigger observer with empty prefs first
     this.__hasBackendDocPrefs = false;
     this.docPrefs = {};
+    this._settingsScope = 'all';
 
     if (!enabled || !document || !document.path) {
-      return;
+      return undefined;
+    }
+
+    // wait for the layout to be resolved on attach, so the prefs are not loaded under the wrong key first
+    if (layoutPrefsKey === undefined && this._prefsHost === undefined) {
+      return undefined;
     }
 
     const userId = connectedUserId || this._getUserId();
     if (!userId) {
-      return;
+      return undefined;
     }
 
+    if (!layoutPrefsKey) {
+      this._loadDocumentPrefs(document, userId);
+      return undefined;
+    }
+
+    const ownPrefs = this._getDocumentPrefs(document, userId);
+    if (this._isDocumentOnly(ownPrefs)) {
+      this._settingsScope = 'document';
+      this.docPrefs = ownPrefs;
+      this.__hasBackendDocPrefs = true;
+      return undefined;
+    }
+
+    const cacheKey = this._cacheKey(userId, layoutPrefsKey);
+    if (__globalPrefsCache.has(cacheKey)) {
+      this._useLayoutPrefs(__globalPrefsCache.get(cacheKey), document, userId);
+      return undefined;
+    }
+
+    const loadId = this.__docPrefsLoadId;
+    // apply nothing until the shared prefs are known, so other columns don't show briefly first
+    this.__docPrefsPending = true;
+    return this._getAllGlobalPreferencesOnce()
+      .then((prefsMap) => {
+        // A save completed while the GET was pending holds newer prefs than this response
+        if (__globalPrefsCache.has(cacheKey)) {
+          return __globalPrefsCache.get(cacheKey);
+        }
+        // preferences could not be fetched: fall back to the document prefs without caching, so the next load retries
+        if (this._isUnavailablePrefsMap(prefsMap)) {
+          return {};
+        }
+        const prefs = Object.hasOwn(prefsMap, layoutPrefsKey) ? this._parsePrefMapValue(prefsMap[layoutPrefsKey]) : {};
+        __globalPrefsCache.set(cacheKey, prefs);
+        return prefs;
+      })
+      .catch((error) => {
+        // eslint-disable-next-line no-console
+        console.warn('Failed to load layout results preferences, falling back to document preferences', {
+          key: layoutPrefsKey,
+          error,
+        });
+        return __globalPrefsCache.get(cacheKey) || {};
+      })
+      .then((prefs) => {
+        if (loadId === this.__docPrefsLoadId) {
+          this.__docPrefsPending = false;
+          if (keepShown != null && keepShown()) {
+            // the user changed the columns while they were loading: keep them, to be saved when the dialog closes
+            return;
+          }
+          this._useLayoutPrefs(prefs, document, userId);
+          this._applyDocPrefs(true, this.docPrefs, this.view);
+        }
+      });
+  },
+
+  // Uses the document's own prefs with the columns shown by the layout, or the document's own prefs alone when the
+  // layout has none yet.
+  _useLayoutPrefs(prefs, document, userId) {
+    const shared = this._visibilityOnly(prefs);
+    if (Object.keys(shared).length > 0) {
+      this.docPrefs = this._withSharedColumns(this._getDocumentPrefs(document, userId), shared);
+      this.__hasBackendDocPrefs = true;
+      return;
+    }
+    this._loadDocumentPrefs(document, userId);
+  },
+
+  // Loads the document's own prefs from the in-session cache or from the document enricher.
+  _loadDocumentPrefs(document, userId) {
+    const cached = __docPrefsCache.has(this._docCacheKey(userId, document.path, this._getDocResultsPrefsKey()));
+    const prefs = this._getDocumentPrefs(document, userId);
+    if (prefs) {
+      this.docPrefs = prefs;
+      // Mark that we have backend prefs: always when read from the document, only if not empty when cached
+      this.__hasBackendDocPrefs = !cached || Object.keys(prefs).length > 0;
+    }
+  },
+
+  // Returns the document's own prefs from the in-session cache or from the document enricher, or null.
+  _getDocumentPrefs(document, userId) {
     const prefKey = this._getDocResultsPrefsKey();
     const cacheKey = this._docCacheKey(userId, document.path, prefKey);
 
     if (__docPrefsCache.has(cacheKey)) {
-      const cached = __docPrefsCache.get(cacheKey);
-      this.docPrefs = cached;
-      // Mark that we have backend prefs if cache has data
-      this.__hasBackendDocPrefs = Object.keys(cached).length > 0;
-      return;
+      return __docPrefsCache.get(cacheKey);
     }
 
     // read from document enricher if present
     const enricherPrefs = this._getDocPrefsFromEnricher(document, prefKey);
     if (enricherPrefs) {
       __docPrefsCache.set(cacheKey, enricherPrefs);
-      this.docPrefs = enricherPrefs;
-      this.__hasBackendDocPrefs = true;
     }
+    return enricherPrefs;
+  },
+
+  // Prefs saved for one document only are marked, so they are told apart from prefs saved per document before
+  // prefs were shared by the layout.
+  _markDocumentOnly(settings) {
+    return { ...settings, scope: 'document' };
+  },
+
+  _isDocumentOnly(prefs) {
+    return Boolean(prefs) && prefs.scope === 'document';
+  },
+
+  // Shows the "Apply column changes to" choice in the column settings, when the view supports it.
+  // It is offered only when column settings are shared by the layout.
+  _updateViewSettingsScope(view, layoutPrefsKey, scope) {
+    if (!view || !('settingsScope' in view)) {
+      return;
+    }
+    view.settingsScopeEnabled = Boolean(layoutPrefsKey);
+    view.settingsScope = scope || 'all';
+  },
+
+  // Counts the user's scope changes per document, so saves queued before a change can tell they are out of date.
+  _getScopeVersion(docPath, docKey) {
+    return (this.__scopeVersions && this.__scopeVersions.get(`${docPath}|${docKey}`)) || 0;
+  },
+
+  _bumpScopeVersion(docPath, docKey) {
+    this.__scopeVersions = this.__scopeVersions || new Map();
+    this.__scopeVersions.set(`${docPath}|${docKey}`, this._getScopeVersion(docPath, docKey) + 1);
+  },
+
+  // The user chose where column changes apply, in the column settings.
+  _onSettingsScopeSelected(e) {
+    const scope = e.detail != null ? e.detail.scope : undefined;
+    if (!this._layoutPrefsKey || !this.document || !this.document.path || !this.view || scope === this._settingsScope) {
+      return;
+    }
+    const docPath = this.document.path;
+    const docKey = this._getDocResultsPrefsKey();
+    const previousScope = this._settingsScope;
+    const previousLocal = this._settings != null ? this._settings.table : undefined;
+    this._settingsScope = scope;
+    // The choice wins over what started before it: queued saves for this document and loads still in progress
+    this._bumpScopeVersion(docPath, docKey);
+    this.__docPrefsLoadId = (this.__docPrefsLoadId || 0) + 1;
+    this.__docPrefsPending = false;
+    const version = this._getScopeVersion(docPath, docKey);
+    // a newer choice for this document wins over what this one still has to do
+    const isLatest = () => this._getScopeVersion(docPath, docKey) === version;
+    const userId = this._getUserId();
+    const shownAtChoice = this._deepClone(this.view.settings);
+    let save;
+    if (scope === 'document') {
+      // keep the current columns for this document only
+      const documentOnly = this._markDocumentOnly(this._deepClone(this.view.settings));
+      this._rememberLatestTableSettings(this._docPrefsDestination(docPath, docKey), documentOnly);
+      save = this.saveDocPrefs(docPath, docKey, documentOnly);
+    } else {
+      // show the columns shared by the layout again; the document keeps its own width, order, sort and filters
+      if (this._settings) {
+        // the browser copy holds this document's own columns: drop it so they cannot come back
+        this.set('_settings.table', null);
+        this.saveSettings();
+      }
+      // With column changes pending in the open dialog, keep what is shown: closing it saves those columns for all
+      // documents of the type. Otherwise show the shared columns again once saved. The dialog and the table are
+      // checked again then, as the user may have changed a column meanwhile, and even closed the dialog.
+      const source = e.composedPath != null ? e.composedPath()[0] : undefined;
+      if (e.detail && e.detail.pendingChanges) {
+        // the columns shown when the dialog closes are shared, even if the change is undone meanwhile
+        this.__visibilityChanged = docPath;
+      }
+      const shown = this._deepClone(this.view.settings);
+      const keepShown = () =>
+        Boolean((e.detail && e.detail.pendingChanges) || (source && source.pendingChanges)) ||
+        this._viewChangedSince(shown);
+      this._rememberLatestTableSettings(this._docPrefsDestination(docPath, docKey), shown);
+      save = this.saveDocPrefs(docPath, docKey, shown).then(() => {
+        if (!keepShown() && isLatest() && this.document && this.document.path === docPath) {
+          this._loadDocPrefs(true, this.document, this._connectedUserId, this._layoutPrefsKey, keepShown);
+        }
+      });
+    }
+    save
+      .then(() => this._columnSettingsSaved())
+      .catch((error) => {
+        // eslint-disable-next-line no-console
+        console.warn('Failed to save where column changes apply', { path: docPath, scope, error });
+        // The choice was not saved: go back to the previous one, so the screen matches what is stored. Not when a newer
+        // choice was made since, nor when the columns were changed since or a newer save is queued: that save stores the
+        // columns with this choice, so keeping it keeps the screen and what is stored in step.
+        const newerSave =
+          this.__docPrefsWrites != null && this.__docPrefsWrites.has(this._docCacheKey(userId, docPath, docKey));
+        if (
+          isLatest() &&
+          this.document &&
+          this.document.path === docPath &&
+          !newerSave &&
+          !this._viewChangedSince(shownAtChoice)
+        ) {
+          this._settingsScope = previousScope;
+          // saves made with the failed choice, still waiting, must not store it
+          this._bumpScopeVersion(docPath, docKey);
+          if (this._settings && previousLocal !== undefined) {
+            this.set('_settings.table', previousLocal);
+            this.saveSettings();
+          }
+          if (previousScope !== 'document') {
+            // picking the choice stopped the shared columns from loading: load them again
+            this._loadDocPrefs(true, this.document, this._connectedUserId, this._layoutPrefsKey);
+          }
+        }
+        this._notifyColumnSettingsSaveFailed();
+      });
+  },
+
+  // Runs writes to the same document preference one after another, so an older write never lands after a newer one.
+  async _queueDocWrite(cacheKey, write) {
+    this.__docPrefsWrites = this.__docPrefsWrites || new Map();
+    const previous = this.__docPrefsWrites.get(cacheKey) || Promise.resolve();
+    const next = previous.catch(() => {}).then(write);
+    this.__docPrefsWrites.set(cacheKey, next);
+    try {
+      await next;
+    } finally {
+      if (this.__docPrefsWrites.get(cacheKey) === next) {
+        this.__docPrefsWrites.delete(cacheKey);
+      }
+    }
+  },
+
+  // Only which columns are shown is shared by the layout; width, order, sort and filters stay with each document.
+  _visibilityOnly(settings) {
+    const columns = {};
+    Object.entries((settings && settings.columns) || {}).forEach(([key, column]) => {
+      if (column) {
+        columns[key] = { hidden: Boolean(column.hidden) };
+      }
+    });
+    return Object.keys(columns).length > 0 ? { columns } : {};
+  },
+
+  _isVisibilityOnly(settings) {
+    return (
+      Object.keys(settings || {}).join() === 'columns' &&
+      Object.values(settings.columns || {}).every((column) => Object.keys(column || {}).join() === 'hidden')
+    );
+  },
+
+  // The document's own prefs with the columns shown by the layout. Without own prefs, the columns shown are kept
+  // alone, to be applied over the table defaults (see `_applyDocPrefsImpl`).
+  _withSharedColumns(own, shared) {
+    if (!own || Object.keys(own).length === 0) {
+      return this._deepClone(shared);
+    }
+    const settings = this._deepClone(own);
+    delete settings.scope;
+    Object.entries(shared.columns || {}).forEach(([key, column]) => {
+      settings.columns = settings.columns || {};
+      settings.columns[key] = { ...settings.columns[key], hidden: column.hidden };
+    });
+    return settings;
+  },
+
+  // The table's default columns, as restored when there are no prefs (see `_applyPrefsToView`).
+  _defaultSettings(view) {
+    this._rememberDeclaredWidths(view);
+    const columns = {};
+    (view.columns || []).forEach((column, idx) => {
+      columns[column.field || `col-${idx}`] = {
+        hidden: column.hiddenBack || false,
+        order: idx,
+        width: column._declaredWidth || null,
+        resized: false,
+      };
+    });
+    return { columns };
+  },
+
+  // Whether the shared columns differ from the latest ones stored or being stored, so unchanged columns aren't written
+  // again.
+  _sharedPrefsChanged(layoutKey, shared) {
+    const cacheKey = this._cacheKey(this._getUserId(), layoutKey);
+    const queued = this.__queuedLayoutPrefs != null ? this.__queuedLayoutPrefs.get(cacheKey) : undefined;
+    if (queued !== undefined) {
+      return queued !== JSON.stringify(shared);
+    }
+    const cached = __globalPrefsCache.get(cacheKey);
+    return !cached || JSON.stringify(cached) !== JSON.stringify(shared);
   },
 
   _applyDocPrefs(enabled, prefs, view) {
@@ -1688,7 +2393,7 @@ Polymer({
   },
 
   _applyDocPrefsImpl(enabled, prefs, view) {
-    if (!enabled || !view) {
+    if (!enabled || !view || this.__docPrefsPending) {
       return;
     }
 
@@ -1710,7 +2415,38 @@ Polymer({
       return;
     }
 
-    this._applyPrefsToView(view, filteredSettings);
+    let settings = filteredSettings;
+    let fromDefaults = false;
+    if (view.columns && this._isVisibilityOnly(filteredSettings)) {
+      ({ settings, fromDefaults } = this._withLocalColumns(view, filteredSettings));
+    }
+    const path = this.document != null ? this.document.path : undefined;
+    const before = JSON.stringify(this._visibilityOnly(view.settings));
+    this._applyPrefsToView(view, settings, { fromDefaults });
+    this._keepShownVisibility(view, path, before);
+  },
+
+  // Only the columns shown by the layout, as the document has no prefs of its own on the server: they are shown with the
+  // document's browser copy when there is one, otherwise with the table defaults.
+  _withLocalColumns(view, shared) {
+    const local = this._settings != null ? this._settings[this.displayMode] : undefined;
+    const hasLocal = Boolean(local) && Object.keys(local).length > 0;
+    const localSettings = hasLocal && this._filterSettingsByCapabilities(view, local);
+    return {
+      settings: this._withSharedColumns(localSettings || this._defaultSettings(view), shared),
+      fromDefaults: !localSettings,
+    };
+  },
+
+  // What a later save compares with, to tell whether the user changed the columns shown. Applying the columns already
+  // shown for this document (e.g. once a save is stored) keeps it, so a change still to be saved is not forgotten.
+  // A view without columns (e.g. the grid) shows none, so it leaves it as is.
+  _keepShownVisibility(view, path, before) {
+    const value = JSON.stringify(this._visibilityOnly(view.settings));
+    const shownPath = this.__shownVisibility != null ? this.__shownVisibility.path : undefined;
+    if (view.columns && (shownPath !== path || value !== before)) {
+      this.__shownVisibility = { path, value };
+    }
   },
   // -------------------------
   // Mode decision functions
@@ -1719,6 +2455,26 @@ Polymer({
   // Doc prefs are used for any browse/document context (including Collections), regardless of provider presence.
   _computeShouldUseDocPrefs(document) {
     return Boolean(document && document.path);
+  },
+
+  // Layout-scoped prefs are keyed by `prefsLayout` when set, otherwise by the document type and the table hosting
+  // them, so every document of a type shares them while distinct tables (e.g. the trash listing) keep their own.
+  // An empty key means the prefs are stored on the document itself; `undefined` means the host is not resolved yet.
+  _computeLayoutPrefsKey(prefsScope, prefsLayout, document, prefsHost) {
+    if (prefsScope === 'document') {
+      return '';
+    }
+    if (prefsLayout) {
+      return `layoutPrefs.${prefsLayout}`;
+    }
+    if (prefsHost === undefined) {
+      return undefined;
+    }
+    const type = document != null ? document.type : undefined;
+    if (!type) {
+      return '';
+    }
+    return prefsHost ? `layoutPrefs.${type}.${prefsHost}` : `layoutPrefs.${type}`;
   },
 
   // Global prefs are ONLY for non-document contexts (e.g. search pages), so require "no document".
