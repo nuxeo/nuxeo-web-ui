@@ -2418,20 +2418,30 @@ Polymer({
     let settings = filteredSettings;
     let fromDefaults = false;
     if (view.columns && this._isVisibilityOnly(filteredSettings)) {
-      // only the columns shown by the layout, as the document has no prefs of its own on the server: show them with the
-      // document's browser copy when there is one, otherwise with the table defaults
-      const local = this._settings != null ? this._settings[this.displayMode] : undefined;
-      const hasLocal = Boolean(local) && Object.keys(local).length > 0;
-      const localSettings = hasLocal && this._filterSettingsByCapabilities(view, local);
-      fromDefaults = !localSettings;
-      settings = this._withSharedColumns(localSettings || this._defaultSettings(view), filteredSettings);
+      ({ settings, fromDefaults } = this._withLocalColumns(view, filteredSettings));
     }
     const path = this.document != null ? this.document.path : undefined;
     const before = JSON.stringify(this._visibilityOnly(view.settings));
     this._applyPrefsToView(view, settings, { fromDefaults });
-    // What a later save compares with, to tell whether the user changed the columns shown. Applying the columns already
-    // shown for this document (e.g. once a save is stored) keeps it, so a change still to be saved is not forgotten.
-    // A view without columns (e.g. the grid) shows none, so it leaves it as is.
+    this._keepShownVisibility(view, path, before);
+  },
+
+  // Only the columns shown by the layout, as the document has no prefs of its own on the server: they are shown with the
+  // document's browser copy when there is one, otherwise with the table defaults.
+  _withLocalColumns(view, shared) {
+    const local = this._settings != null ? this._settings[this.displayMode] : undefined;
+    const hasLocal = Boolean(local) && Object.keys(local).length > 0;
+    const localSettings = hasLocal && this._filterSettingsByCapabilities(view, local);
+    return {
+      settings: this._withSharedColumns(localSettings || this._defaultSettings(view), shared),
+      fromDefaults: !localSettings,
+    };
+  },
+
+  // What a later save compares with, to tell whether the user changed the columns shown. Applying the columns already
+  // shown for this document (e.g. once a save is stored) keeps it, so a change still to be saved is not forgotten.
+  // A view without columns (e.g. the grid) shows none, so it leaves it as is.
+  _keepShownVisibility(view, path, before) {
     const value = JSON.stringify(this._visibilityOnly(view.settings));
     const shownPath = this.__shownVisibility != null ? this.__shownVisibility.path : undefined;
     if (view.columns && (shownPath !== path || value !== before)) {
