@@ -51,6 +51,51 @@ const __unavailablePrefsMaps = new WeakSet();
 // doc prefs cache
 const __docPrefsCache = new Map();
 
+// Saves in progress, per cache and key: how many, and what is stored on the server meanwhile.
+const __savesInProgress = new WeakMap();
+
+// Puts a value being saved in its cache at once, so whoever reads it meanwhile (e.g. the user coming back to the
+// document before the save ends) gets what is being stored, not what was stored before. The returned callbacks end
+// the save: once saved, the value is what is stored; if the save fails, what is stored is put back in the cache,
+// unless a newer value is being saved.
+function startCachedSave(cache, key, value) {
+  let saves = __savesInProgress.get(cache);
+  if (!saves) {
+    saves = new Map();
+    __savesInProgress.set(cache, saves);
+  }
+  let entry = saves.get(key);
+  if (!entry) {
+    entry = { count: 0, stored: cache.has(key), value: cache.get(key) };
+    saves.set(key, entry);
+  }
+  entry.count += 1;
+  cache.set(key, value);
+  const end = () => {
+    entry.count -= 1;
+    if (entry.count === 0) {
+      saves.delete(key);
+    }
+  };
+  return {
+    saved() {
+      entry.stored = true;
+      entry.value = value;
+      end();
+    },
+    failed() {
+      if (cache.get(key) === value) {
+        if (entry.stored) {
+          cache.set(key, entry.value);
+        } else {
+          cache.delete(key);
+        }
+      }
+      end();
+    },
+  };
+}
+
 /**
 An element to display results from a page provider.
 
@@ -1801,10 +1846,15 @@ Polymer({
     const cloned = this._deepClone(value);
     const cacheKey = this._docCacheKey(userId, docPath, key);
 
-    await this._queueDocWrite(cacheKey, () => this._putDocPreference(docPath, key, cloned));
-
-    // update in-session cache
-    __docPrefsCache.set(cacheKey, cloned);
+    // read at once from the in-session cache, e.g. when the user comes back to the document before the save ends
+    const save = startCachedSave(__docPrefsCache, cacheKey, cloned);
+    try {
+      await this._queueDocWrite(cacheKey, () => this._putDocPreference(docPath, key, cloned));
+    } catch (error) {
+      save.failed();
+      throw error;
+    }
+    save.saved();
     // Only apply to the view if the user has not moved to another document, nor changed the columns, meanwhile. Another
     // display mode (e.g. grid) has no columns to compare: the saved ones are applied when the table shows again.
     const otherMode = Boolean(this.displayMode) && this.displayMode !== 'table';
@@ -1843,9 +1893,14 @@ Polymer({
     const write = { json: JSON.stringify(cloned) };
     this.__queuedLayoutPrefs = this.__queuedLayoutPrefs || new Map();
     this.__queuedLayoutPrefs.set(cacheKey, write);
+    // shown at once to the documents of the layout opened meanwhile
+    const save = startCachedSave(__globalPrefsCache, cacheKey, cloned);
     try {
       await this._putGlobalPreference(key, cloned);
-      __globalPrefsCache.set(cacheKey, cloned);
+      save.saved();
+    } catch (error) {
+      save.failed();
+      throw error;
     } finally {
       if (this.__queuedLayoutPrefs.get(cacheKey) === write) {
         this.__queuedLayoutPrefs.delete(cacheKey);

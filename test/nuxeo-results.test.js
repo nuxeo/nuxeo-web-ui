@@ -3958,6 +3958,132 @@ suite('nuxeo-results', () => {
         expect(results._sharedPrefsChanged(key, hidden)).to.be.false;
         expect(results._sharedPrefsChanged(key, shown)).to.be.true;
       });
+
+      // A save in progress is what is read meanwhile, e.g. when the user comes back to the document before it ends
+      test('back in a document whose "This document only" is still being saved, it keeps the choice', async () => {
+        results._connectedUserChanged('pending-back-b', 'pending-back-a');
+        results._connectedUserId = 'pending-back';
+        sinon
+          .stub(results, '_getAllGlobalPreferencesOnce')
+          .resolves({ 'layoutPrefs.Folder': '{"columns":{"dc:creator":{"hidden":true}}}' });
+        results._isRestoring = false;
+        results.displayMode = 'table';
+        results._settings = {};
+        const path = '/default-domain/pending-back-a';
+        // a document on "All documents of this type"
+        const docA = {
+          path,
+          type: 'Folder',
+          ...ownPrefs({ columns: { 'dc:creator': { hidden: true } }, scope: 'all' }),
+        };
+        results.document = docA;
+        results.view = createMockView();
+        await settle();
+        expect(results._settingsScope).to.equal('all');
+        let finish;
+        const putDoc = sinon.stub(results, '_putDocPreference');
+        putDoc.onFirstCall().returns(
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+        );
+        putDoc.resolves();
+        const putGlobal = sinon.stub(results, '_putGlobalPreference').resolves();
+
+        // the user shows Author and picks "This document only"; the save is slow
+        const own = { columns: { 'dc:creator': { hidden: false } } };
+        results.view.settings = own;
+        results._onSettingsScopeSelected({ detail: { scope: 'document', pendingChanges: true } });
+        // goes to another document and back before the save ends: the document is read again, as stored so far
+        results.document = { path: '/default-domain/pending-back-b', type: 'Folder' };
+        results.document = { ...docA };
+        await settle();
+        expect(results._settingsScope).to.equal('document');
+        expect(results.docPrefs).to.deep.equal({ ...own, scope: 'document' });
+
+        // once saved, a column change stays with this document, and is not shared
+        finish();
+        await new Promise((resolve) => setTimeout(resolve));
+        results.view.settings = { columns: { 'dc:creator': { hidden: true } } };
+        markShown(results, path, own);
+        sinon.stub(results, '_debounceSave').callsFake((_, fn) => fn());
+        results._saveViewSettings();
+        await new Promise((resolve) => setTimeout(resolve));
+        expect(putGlobal).to.not.have.been.called;
+        expect(putDoc.lastCall.args[2]).to.deep.equal({
+          columns: { 'dc:creator': { hidden: true } },
+          scope: 'document',
+        });
+      });
+
+      test('a failed "This document only" is not read on the next visit to the document', async () => {
+        results._connectedUserChanged('pending-fail-b', 'pending-fail-a');
+        results._connectedUserId = 'pending-fail';
+        sinon.stub(results, '_getAllGlobalPreferencesOnce').resolves({});
+        sinon.stub(console, 'warn');
+        sinon.stub(results, 'notify');
+        const path = '/default-domain/pending-fail-a';
+        const docA = { path, type: 'Folder', ...ownPrefs({ scope: 'all' }) };
+        results.document = docA;
+        results.view = createMockView();
+        await settle();
+        let fail;
+        sinon.stub(results, '_putDocPreference').returns(
+          new Promise((resolve, reject) => {
+            fail = reject;
+          }),
+        );
+
+        results._onSettingsScopeSelected({ detail: { scope: 'document' } });
+        results.document = { path: '/default-domain/pending-fail-b', type: 'Folder' };
+        fail({ status: 500 });
+        await new Promise((resolve) => setTimeout(resolve));
+        results.document = { ...docA };
+        await settle();
+
+        expect(results._settingsScope).to.equal('all');
+      });
+
+      test('a document opened while shared columns are being saved shows them', async () => {
+        results._connectedUserChanged('pending-shared-b', 'pending-shared-a');
+        results._connectedUserId = 'pending-shared';
+        sinon.stub(results, '_getAllGlobalPreferencesOnce').resolves({});
+        let finish;
+        sinon.stub(results, '_putGlobalPreference').returns(
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+        );
+        const shared = { columns: { 'dc:creator': { hidden: true } } };
+        const save = results.saveLayoutPrefs('layoutPrefs.Folder', shared);
+
+        await results._loadDocPrefs(
+          true,
+          { path: '/default-domain/pending-shared-c' },
+          'pending-shared',
+          'layoutPrefs.Folder',
+        );
+        expect(results.docPrefs).to.deep.equal(shared);
+        finish();
+        await save;
+      });
+
+      test('shared columns that could not be saved are not shown on the next visit', async () => {
+        results._connectedUserChanged('shared-fail-b', 'shared-fail-a');
+        results._connectedUserId = 'shared-fail';
+        sinon.stub(results, '_getAllGlobalPreferencesOnce').resolves({});
+        const put = sinon.stub(results, '_putGlobalPreference').resolves();
+        const stored = { columns: { 'dc:creator': { hidden: false } } };
+        await results.saveLayoutPrefs('layoutPrefs.Folder', stored);
+        put.rejects({ status: 500 });
+
+        await results
+          .saveLayoutPrefs('layoutPrefs.Folder', { columns: { 'dc:creator': { hidden: true } } })
+          .catch(() => {});
+        results._loadDocPrefs(true, { path: '/default-domain/shared-fail-c' }, 'shared-fail', 'layoutPrefs.Folder');
+
+        expect(results.docPrefs).to.deep.equal(stored);
+      });
     });
 
     test('_applyDocPrefsImpl falls back from backend to local settings', () => {
