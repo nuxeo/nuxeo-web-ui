@@ -2931,7 +2931,8 @@ suite('nuxeo-results', () => {
         sinon.stub(results, '_getAllGlobalPreferencesOnce').resolves({});
         sinon.stub(console, 'warn');
         sinon.stub(results, 'notify');
-        results.document = { path: '/default-domain/scope-p', type: 'Folder' };
+        // "This document only" is stored
+        results.document = { path: '/default-domain/scope-p', type: 'Folder', ...ownPrefs({ scope: 'document' }) };
         results.view = createMockView();
         results._settings = { table: { order: ['dc:created'] } };
         results._settingsScope = 'document';
@@ -4663,6 +4664,106 @@ suite('nuxeo-results', () => {
         await settle();
 
         // back to all documents, showing the shared columns
+        expect(results._settingsScope).to.equal('all');
+        expect(results.view.settings.columns['dc:creator'].hidden).to.equal(true);
+      });
+
+      test('a choice failing after the folder was left and opened again goes back in the table showing it', async () => {
+        const own = { columns: { 'dc:creator': { hidden: false, width: '120px' } } };
+        await ownBackSetup('reopened-fails', own);
+        results.view.settings = own;
+        const choice = pendingRequest();
+        sinon.stub(results, '_putDocPreference').returns(choice.promise);
+        sinon.stub(console, 'warn');
+        sinon.stub(results, 'notify');
+        results._onSettingsScopeSelected({ detail: { scope: 'all' } });
+
+        // the user leaves and opens the folder again: another table reads the choice being saved
+        const other = await otherTable('reopened-fails');
+        sinon
+          .stub(other, '_getAllGlobalPreferencesOnce')
+          .resolves({ 'layoutPrefs.Folder': '{"columns":{"dc:creator":{"hidden":true}}}' });
+        sinon.stub(other, 'notify');
+        other.displayMode = 'table';
+        other._settings = {};
+        other.view = createMockView();
+        other.document = { ...results.document };
+        await new Promise((resolve) => setTimeout(resolve));
+        expect(other._settingsScope).to.equal('all');
+
+        choice.reject({ status: 500 });
+        await new Promise((resolve) => setTimeout(resolve));
+        // it is told, and goes back to "This document only", which is stored
+        expect(other._settingsScope).to.equal('document');
+        expect(other.notify).to.have.been.calledOnce;
+      });
+
+      test('a change still to be saved in a table opened again is not shared when the choice fails', async () => {
+        const own = { columns: { 'dc:creator': { hidden: false, width: '120px' } } };
+        await ownBackSetup('reopened-change', own);
+        results.view.settings = own;
+        const choice = pendingRequest();
+        sinon.stub(results, '_putDocPreference').returns(choice.promise);
+        sinon.stub(console, 'warn');
+        sinon.stub(results, 'notify');
+        results._onSettingsScopeSelected({ detail: { scope: 'all' } });
+
+        const other = await otherTable('reopened-change');
+        sinon
+          .stub(other, '_getAllGlobalPreferencesOnce')
+          .resolves({ 'layoutPrefs.Folder': '{"columns":{"dc:creator":{"hidden":true}}}' });
+        sinon.stub(other, 'notify');
+        other._isRestoring = false;
+        other.displayMode = 'table';
+        other._settings = {};
+        other.view = createMockView({ columns: [{ field: 'dc:creator' }] });
+        other.document = { ...results.document };
+        await new Promise((resolve) => setTimeout(resolve));
+        if (other._applyDocPrefsDebouncer) {
+          other._applyDocPrefsDebouncer.flush();
+        }
+        expect(other._settingsScope).to.equal('all');
+
+        // in the table opened again, the user shows Creator; the change is still to be saved when the choice fails
+        const putDoc = sinon.stub(other, '_putDocPreference').resolves();
+        const putShared = sinon.stub(other, '_putGlobalPreference').resolves();
+        other.view.settings = { columns: { 'dc:creator': { hidden: false, width: '120px' } } };
+        other._saveViewSettings();
+        choice.reject({ status: 500 });
+        await new Promise((resolve) => setTimeout(resolve));
+        expect(other._settingsScope).to.equal('document');
+
+        other._docPrefsSaveDebouncer.flush();
+        await new Promise((resolve) => setTimeout(resolve));
+        // saved for this folder only, as stored, and not shared with the other folders
+        expect(putShared).to.not.have.been.called;
+        expect(putDoc.lastCall.args[2]).to.deep.equal({
+          columns: { 'dc:creator': { hidden: false, width: '120px' } },
+          scope: 'document',
+        });
+        expect(other.view.settings.columns['dc:creator'].hidden).to.equal(false);
+      });
+
+      test('two choices failing one after the other go back to the stored one', async () => {
+        const own = { columns: { 'dc:creator': { hidden: true, width: '120px' } } };
+        await ownBackSetup('two-choices-fail', own, 'all');
+        sinon.stub(console, 'warn');
+        sinon.stub(results, 'notify');
+        const first = pendingRequest();
+        const second = pendingRequest();
+        const put = sinon.stub(results, '_putDocPreference');
+        put.onFirstCall().returns(first.promise);
+        put.onSecondCall().returns(second.promise);
+
+        // from "All documents", "This document only" then "All documents" again, before the first is saved
+        results._onSettingsScopeSelected({ detail: { scope: 'document' } });
+        results._onSettingsScopeSelected({ detail: { scope: 'all' } });
+        first.reject({ status: 500 });
+        await settle();
+        second.reject({ status: 500 });
+        await settle();
+
+        // neither is saved: back to "All documents", which is stored, with the shared columns
         expect(results._settingsScope).to.equal('all');
         expect(results.view.settings.columns['dc:creator'].hidden).to.equal(true);
       });

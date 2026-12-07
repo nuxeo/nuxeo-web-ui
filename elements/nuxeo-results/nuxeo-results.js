@@ -121,6 +121,10 @@ function queueWrite(cache, key, write) {
   return next;
 }
 
+// Results tables on screen, so a failed save is told to the other tables showing what it was saving (see
+// `_otherSaveFailed`).
+const __shownResults = new Set();
+
 // Whether a write under `key` is still to end, e.g. one started after a write that failed.
 function isWriteInProgress(cache, key) {
   const writes = __writesInProgress.get(cache);
@@ -636,6 +640,7 @@ Polymer({
     const host = rootNode != null ? rootNode.host : undefined;
     // the hosting element and its own id tell apart two tables of the same kind in one layout
     this._prefsHost = host ? [host.localName, host.id, this.id].filter(Boolean).join('.') : '';
+    __shownResults.add(this);
   },
 
   /**
@@ -701,6 +706,7 @@ Polymer({
   },
 
   detached() {
+    __shownResults.delete(this);
     if (this.view) {
       // remember the scroll position so it can be restored when the user returns
       this._srSaveAnchor();
@@ -1911,8 +1917,18 @@ Polymer({
     const cloned = this._deepClone(value);
     const cacheKey = this._docCacheKey(userId, docPath, key);
 
-    // read at once from the in-session cache, e.g. when the user comes back to the document before the save ends
-    await saveCached(__docPrefsCache, cacheKey, cloned, () => this._putDocPreference(docPath, key, cloned));
+    try {
+      // read at once from the in-session cache, e.g. when the user comes back to the document before the save ends
+      await saveCached(__docPrefsCache, cacheKey, cloned, () => this._putDocPreference(docPath, key, cloned));
+    } catch (error) {
+      // another table may show what could not be saved, e.g. the document left and opened again meanwhile
+      __shownResults.forEach((results) => {
+        if (results !== this) {
+          results._otherSaveFailed(cacheKey, cloned);
+        }
+      });
+      throw error;
+    }
     // Only apply to the view if no newer save of the document has started, which shows its own once it ends, and if the
     // user has not moved to another document, nor changed the columns, meanwhile. Another display mode (e.g. grid) has
     // no columns to compare: the saved ones are applied when the table shows again.
@@ -2343,7 +2359,6 @@ Polymer({
           docPath,
           docKey,
           userId,
-          previousScope,
           previousLocal,
           shownWithChoice,
           loadAtChoice,
@@ -2365,13 +2380,13 @@ Polymer({
     return { atChoice, now: () => (asked ? Boolean(source.pendingChanges) : atChoice) };
   },
 
-  // The choice of where column changes apply could not be saved: go back to the previous one, so the screen matches
-  // what is stored. Not when a newer choice was made since, nor when a newer save is queued: that save stores the
+  // The choice of where column changes apply could not be saved: go back to the stored one, so the screen matches what
+  // is stored. Not when a newer choice was made since, nor when a newer save is queued: that save stores the
   // columns with this choice, so keeping it keeps the screen and what is stored in step. Nor when the columns were
   // changed since, unless the document was loaded again meanwhile, with the choice being saved: it is then loaded once
   // more, from what is stored.
   _scopeNotSaved(choice) {
-    const { docPath, docKey, previousScope, previousLocal } = choice;
+    const { docPath, docKey, previousLocal } = choice;
     // a save started after the failed one, from any table, is still to end
     const newerSave = isWriteInProgress(__docPrefsCache, this._docCacheKey(choice.userId, docPath, docKey));
     if (!choice.isLatest() || !this.document || this.document.path !== docPath || newerSave) {
@@ -2381,7 +2396,9 @@ Polymer({
     if (loadedSince ? choice.pendingChanges() : this._viewChangedSince(choice.shownWithChoice)) {
       return;
     }
-    this._settingsScope = previousScope;
+    // what is stored decides, rather than the choice shown before, which may not have been saved either
+    const storedScope = this._storedScope(this._getDocumentPrefs(this.document, choice.userId));
+    this._settingsScope = storedScope;
     // saves made with the failed choice, still waiting, must not store it
     this._bumpScopeVersion(docPath, docKey);
     if (this._settings && previousLocal !== undefined) {
@@ -2391,11 +2408,43 @@ Polymer({
     // Picking the choice stopped the shared columns from loading, or the document was loaded with the choice being
     // saved: load it again. Not over column changes pending in the dialog: they stay shown, and are saved on Done with
     // the previous choice.
-    const reload = loadedSince || (previousScope !== 'document' && !choice.keepShown());
+    const reload = loadedSince || (storedScope !== 'document' && !choice.keepShown());
     // a change of the columns still to be saved with the failed choice is dropped with it
     this.__visibilityChanged = null;
     if (reload) {
       this._loadDocPrefs(true, this.document, this._connectedUserId, this._layoutPrefsKey);
+    }
+  },
+
+  // The choice stored with the document's own prefs: "This document only", "All documents of this type", or none yet.
+  _storedScope(prefs) {
+    if (this._isDocumentOnly(prefs)) {
+      return 'document';
+    }
+    return this._isAllDocuments(prefs) ? 'all' : null;
+  },
+
+  // A save failed in another table after this one loaded what it was saving, e.g. when the user left the document
+  // before the save ended and opened it again: go back to what is stored, and tell the user. A change the user made
+  // since is kept, and saved with the stored choice; a newer save still to end stores what is shown.
+  _otherSaveFailed(cacheKey, failed) {
+    if (this.__docPrefsFrom !== failed || !this.document || isWriteInProgress(__docPrefsCache, cacheKey)) {
+      return;
+    }
+    this._notifyColumnSettingsSaveFailed();
+    const debouncer = this._docPrefsSaveDebouncer;
+    const changeToSave = debouncer ? debouncer.isActive() : false;
+    const settings = this.view ? this.view.settings : undefined;
+    const changed =
+      changeToSave || (Boolean(settings) && this.__appliedSettings !== this._comparableSettings(settings));
+    if (!changed) {
+      this._loadDocPrefs(true, this.document, this._connectedUserId, this._layoutPrefsKey);
+      return;
+    }
+    this._settingsScope = this._storedScope(this._getDocumentPrefs(this.document, this._getUserId()));
+    if (changeToSave) {
+      // taken again, to be saved with the stored choice
+      this._saveViewSettings();
     }
   },
 
