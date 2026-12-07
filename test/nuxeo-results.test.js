@@ -4084,6 +4084,123 @@ suite('nuxeo-results', () => {
 
         expect(results.docPrefs).to.deep.equal(stored);
       });
+
+      // A document going back to "This document only" gets its own columns back
+      const ownBackSetup = async (user, own) => {
+        results._connectedUserChanged(`${user}-b`, `${user}-a`);
+        results._connectedUserId = user;
+        sinon
+          .stub(results, '_getAllGlobalPreferencesOnce')
+          .resolves({ 'layoutPrefs.Folder': '{"columns":{"dc:creator":{"hidden":true}}}' });
+        results._isRestoring = false;
+        results.displayMode = 'table';
+        results._settings = {};
+        const path = `/default-domain/${user}`;
+        results.document = { path, type: 'Folder', ...ownPrefs(own ? { ...own, scope: 'document' } : {}) };
+        results.view = createMockView();
+        await settle();
+        return path;
+      };
+
+      test('back to "This document only" after "All documents", a document gets its own columns', async () => {
+        const own = { columns: { 'dc:creator': { hidden: false, width: '120px' } } };
+        await ownBackSetup('own-back', own);
+        expect(results._settingsScope).to.equal('document');
+        results.view.settings = own;
+        const putDoc = sinon.stub(results, '_putDocPreference').resolves();
+
+        // "All documents of this type": the shared columns show
+        results._onSettingsScopeSelected({ detail: { scope: 'all' } });
+        await settle();
+        expect(results.docPrefs.columns['dc:creator'].hidden).to.equal(true);
+        results.view.settings = { columns: { 'dc:creator': { hidden: true, width: '120px' } } };
+
+        // back to "This document only"
+        results._onSettingsScopeSelected({ detail: { scope: 'document' } });
+        await settle();
+        expect(results.docPrefs.columns['dc:creator'].hidden).to.equal(false);
+        expect(putDoc.lastCall.args[2]).to.deep.equal({ ...own, scope: 'document' });
+      });
+
+      test('a resize under "All documents" is kept when the document gets its own columns back', async () => {
+        const own = { columns: { 'dc:creator': { hidden: false, width: '120px' } } };
+        const path = await ownBackSetup('own-resize', own);
+        results.view.settings = own;
+        const putDoc = sinon.stub(results, '_putDocPreference').resolves();
+        sinon.stub(results, '_putGlobalPreference').resolves();
+        sinon.stub(results, '_debounceSave').callsFake((_, fn) => fn());
+        results._onSettingsScopeSelected({ detail: { scope: 'all' } });
+        await settle();
+
+        // resized under "All documents of this type"
+        const resized = { columns: { 'dc:creator': { hidden: true, width: '300px' } } };
+        results.view.settings = resized;
+        markShown(results, path, resized);
+        results._saveViewSettings();
+        await new Promise((resolve) => setTimeout(resolve));
+
+        results._onSettingsScopeSelected({ detail: { scope: 'document' } });
+        await settle();
+        expect(putDoc.lastCall.args[2]).to.deep.equal({
+          columns: { 'dc:creator': { hidden: false, width: '300px' } },
+          scope: 'document',
+        });
+      });
+
+      test('back to "This document only", a document that had chosen nothing keeps what it shows', async () => {
+        await ownBackSetup('own-none');
+        expect(results._settingsScope).to.equal(null);
+        const shown = { columns: { 'dc:creator': { hidden: true } } };
+        results.view.settings = shown;
+        const putDoc = sinon.stub(results, '_putDocPreference').resolves();
+
+        results._onSettingsScopeSelected({ detail: { scope: 'all' } });
+        await settle();
+        results.view.settings = shown;
+        results._onSettingsScopeSelected({ detail: { scope: 'document' } });
+        await settle();
+
+        expect(putDoc.lastCall.args[2]).to.deep.equal({ ...shown, scope: 'document' });
+      });
+
+      test('back to "This document only" with columns changed in the dialog, a document keeps the change', async () => {
+        const own = { columns: { 'dc:creator': { hidden: false } } };
+        await ownBackSetup('own-pending', own);
+        results.view.settings = own;
+        const putDoc = sinon.stub(results, '_putDocPreference').resolves();
+        results._onSettingsScopeSelected({ detail: { scope: 'all' } });
+        await settle();
+
+        // in the open dialog: the shared columns show; the user shows Nature, then picks "This document only"
+        const changed = { columns: { 'dc:creator': { hidden: true }, 'dc:nature': { hidden: false } } };
+        results.view.settings = changed;
+        results._onSettingsScopeSelected({ detail: { scope: 'document', pendingChanges: true } });
+        await settle();
+
+        expect(putDoc.lastCall.args[2]).to.deep.equal({ ...changed, scope: 'document' });
+      });
+
+      test('back to "This document only" failing at once, a document goes back to the shared columns', async () => {
+        const own = { columns: { 'dc:creator': { hidden: false } } };
+        await ownBackSetup('own-fail', own);
+        sinon.stub(console, 'warn');
+        sinon.stub(results, 'notify');
+        results.view.settings = own;
+        const putDoc = sinon.stub(results, '_putDocPreference').resolves();
+        results._onSettingsScopeSelected({ detail: { scope: 'all' } });
+        await settle();
+        results.view.settings = { columns: { 'dc:creator': { hidden: true } } };
+
+        // the save of "This document only" fails before its own columns would have been applied later
+        putDoc.rejects({ status: 500 });
+        results._onSettingsScopeSelected({ detail: { scope: 'document' } });
+        await new Promise((resolve) => setTimeout(resolve));
+        await settle();
+
+        expect(results._settingsScope).to.equal('all');
+        expect(results.docPrefs.columns['dc:creator'].hidden).to.equal(true);
+        expect(results.notify).to.have.been.calledOnce;
+      });
     });
 
     test('_applyDocPrefsImpl falls back from backend to local settings', () => {

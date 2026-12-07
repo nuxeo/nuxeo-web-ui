@@ -1139,6 +1139,10 @@ Polymer({
         const storageName = this._localStorageName;
         const scopeVersion = this._getScopeVersion(docPath, docKey);
         const settings = this._deepClone(this.view.settings);
+        // the document's own columns, kept while it is on "All documents of this type"
+        const ownColumns = allDocuments
+          ? this._ownColumns(this._getDocumentPrefs(this.document, this._getUserId()))
+          : null;
         this._trackShownVisibility(docPath, settings);
         this._debounceSave('_docPrefsSaveDebouncer', () => {
           // Save to backend (primary): the columns shown are shared by the layout only once the user chose so
@@ -1158,7 +1162,7 @@ Polymer({
             const shareColumns = visibilityChanged && this._sharedPrefsChanged(layoutKey, shared);
             save = Promise.all([
               shareColumns ? this.saveLayoutPrefs(layoutKey, shared) : null,
-              this.saveDocPrefs(docPath, docKey, this._markAllDocuments(settings)),
+              this.saveDocPrefs(docPath, docKey, this._markAllDocuments(settings, ownColumns)),
             ]);
           } else if (layoutKey && visibilityChanged) {
             // Nothing chosen yet, so the default, "This document only", applies: the document showed the shared
@@ -1870,7 +1874,7 @@ Polymer({
     if (!this.view || !this.view.settings) {
       return false;
     }
-    const comparable = (settings) => JSON.stringify({ ...settings, scope: undefined });
+    const comparable = (settings) => JSON.stringify({ ...settings, scope: undefined, ownColumns: undefined });
     return comparable(saved) !== comparable(this._deepClone(this.view.settings));
   },
 
@@ -2087,7 +2091,9 @@ Polymer({
   // Prefs saved for one document only are marked, so they are told apart from prefs saved per document before
   // prefs were shared by the layout, or before the user chose.
   _markDocumentOnly(settings) {
-    return { ...settings, scope: 'document' };
+    const marked = { ...settings, scope: 'document' };
+    delete marked.ownColumns;
+    return marked;
   },
 
   _isDocumentOnly(prefs) {
@@ -2095,9 +2101,47 @@ Polymer({
   },
 
   // Prefs saved with "All documents of this type" chosen are marked too: prefs without a mark were saved before the
-  // user chose, and show "This document only", the default.
-  _markAllDocuments(settings) {
-    return { ...settings, scope: 'all' };
+  // user chose, and show "This document only", the default. A document that had its own columns keeps them
+  // (`ownColumns`), to get them back if it goes back to "This document only".
+  _markAllDocuments(settings, ownColumns) {
+    const marked = { ...settings, scope: 'all' };
+    delete marked.ownColumns;
+    if (ownColumns && Object.keys(ownColumns).length > 0) {
+      marked.ownColumns = ownColumns;
+    }
+    return marked;
+  },
+
+  // The columns a document shows on its own: those of its "This document only" prefs, or those it kept while on "All
+  // documents of this type". None for a document that has chosen nothing.
+  _ownColumns(prefs) {
+    if (this._isDocumentOnly(prefs)) {
+      return this._visibilityOnly(prefs).columns || null;
+    }
+    return (this._isAllDocuments(prefs) && prefs.ownColumns) || null;
+  },
+
+  // The own columns a document going to "All documents of this type" keeps: only one coming from "This document only"
+  // has any.
+  _ownColumnsToKeep(stored, previousScope) {
+    return previousScope === 'document' ? this._ownColumns(stored) : null;
+  },
+
+  // The settings a document keeps when the user picks "This document only": those shown, or back from "All documents
+  // of this type", its own columns kept since, shown at once. Not over columns the user changed in the dialog, which
+  // are kept as shown.
+  _documentOnlySettings(stored, shown, previousScope, pendingChanges) {
+    const ownColumns = previousScope === 'all' && !pendingChanges() ? this._ownColumns(stored) : null;
+    if (!ownColumns) {
+      return shown;
+    }
+    const own = this._withSharedColumns(shown, { columns: ownColumns });
+    this.docPrefs = own;
+    // shown now rather than after the usual delay, so a save failing at once finds the table showing them
+    if (this._applyDocPrefsDebouncer && this._applyDocPrefsDebouncer.flush) {
+      this._applyDocPrefsDebouncer.flush();
+    }
+    return own;
   },
 
   _isAllDocuments(prefs) {
@@ -2152,18 +2196,22 @@ Polymer({
     // a newer choice for this document wins over what this one still has to do
     const isLatest = () => this._getScopeVersion(docPath, docKey) === version;
     const userId = this._getUserId();
+    const stored = this._getDocumentPrefs(this.document, userId);
     const shownAtChoice = this._deepClone(this.view.settings);
-    // Whether the table must keep what it shows rather than show the shared columns again: with column changes pending
-    // in the open dialog, or made since the choice. The dialog and the table are checked each time, as the user may
-    // change a column meanwhile, and even close the dialog.
+    // what the table shows with the choice: the columns shown when it was made, or the document's own ones given back
+    let shownWithChoice = shownAtChoice;
+    // Whether the user changed columns in the open dialog. The dialog is checked each time, as the user may change a
+    // column meanwhile, and even close the dialog.
     const source = e.composedPath != null ? e.composedPath()[0] : undefined;
-    const keepShown = () =>
-      Boolean((e.detail && e.detail.pendingChanges) || (source && source.pendingChanges)) ||
-      this._viewChangedSince(shownAtChoice);
+    const pendingChanges = () => Boolean((e.detail && e.detail.pendingChanges) || (source && source.pendingChanges));
+    // Whether the table must keep what it shows rather than show the shared columns again: with column changes pending
+    // in the open dialog, or made since the choice.
+    const keepShown = () => pendingChanges() || this._viewChangedSince(shownWithChoice);
     let save;
     if (scope === 'document') {
-      // keep the current columns for this document only
-      save = this.saveDocPrefs(docPath, docKey, this._markDocumentOnly(this._deepClone(this.view.settings)));
+      // keep the current columns for this document only, or its own ones back from "All documents of this type"
+      shownWithChoice = this._documentOnlySettings(stored, shownAtChoice, previousScope, pendingChanges);
+      save = this.saveDocPrefs(docPath, docKey, this._markDocumentOnly(this._deepClone(shownWithChoice)));
     } else {
       // show the columns shared by the layout again; the document keeps its own width, order, sort and filters
       if (this._settings) {
@@ -2177,7 +2225,9 @@ Polymer({
         // the columns shown when the dialog closes are shared, even if the change is undone meanwhile
         this.__visibilityChanged = docPath;
       }
-      save = this.saveDocPrefs(docPath, docKey, this._markAllDocuments(shownAtChoice)).then(() => {
+      // the document's own columns are kept, to be given back if it goes back to "This document only"
+      const ownColumns = this._ownColumnsToKeep(stored, previousScope);
+      save = this.saveDocPrefs(docPath, docKey, this._markAllDocuments(shownAtChoice, ownColumns)).then(() => {
         if (!keepShown() && isLatest() && this.document && this.document.path === docPath) {
           this._loadDocPrefs(true, this.document, this._connectedUserId, this._layoutPrefsKey, keepShown);
         }
@@ -2198,7 +2248,7 @@ Polymer({
           this.document &&
           this.document.path === docPath &&
           !newerSave &&
-          !this._viewChangedSince(shownAtChoice)
+          !this._viewChangedSince(shownWithChoice)
         ) {
           this._settingsScope = previousScope;
           // saves made with the failed choice, still waiting, must not store it
@@ -2250,14 +2300,15 @@ Polymer({
     );
   },
 
-  // The document's own prefs with the columns shown by the layout. Without own prefs, the columns shown are kept
-  // alone, to be applied over the table defaults (see `_applyDocPrefsImpl`).
+  // The document's own prefs with the columns shown by the layout (or any `{ columns: { key: { hidden } } }`). Without
+  // own prefs, the columns shown are kept alone, to be applied over the table defaults (see `_applyDocPrefsImpl`).
   _withSharedColumns(own, shared) {
     if (!own || Object.keys(own).length === 0) {
       return this._deepClone(shared);
     }
     const settings = this._deepClone(own);
     delete settings.scope;
+    delete settings.ownColumns;
     Object.entries(shared.columns || {}).forEach(([key, column]) => {
       settings.columns = settings.columns || {};
       settings.columns[key] = { ...settings.columns[key], hidden: column.hidden };
