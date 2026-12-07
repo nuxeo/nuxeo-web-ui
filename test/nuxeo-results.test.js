@@ -3110,6 +3110,8 @@ suite('nuxeo-results', () => {
         sinon.stub(results, '_getAllGlobalPreferencesOnce').resolves({});
         results.document = { path: '/default-domain/scope-t', type: 'Folder' };
         results.view = createMockView();
+        // the page has settled, e.g. the browser copy of the settings is restored, before the user acts
+        await settle();
         results.view.settings = { columns: { 'dc:title': { hidden: false } } };
         results._settingsScope = 'all';
         let finishPut;
@@ -3946,12 +3948,15 @@ suite('nuxeo-results', () => {
         const finish = [];
         sinon.stub(results, '_putGlobalPreference').callsFake(() => new Promise((resolve) => finish.push(resolve)));
 
-        // hide, show and hide again, while the saves are slow
+        // hide, show and hide again, while the saves are slow: each is written once the one before it has ended
         const saves = [hidden, shown, hidden].map((columns) => results.saveLayoutPrefs(key, columns));
+        const started = () => new Promise((resolve) => setTimeout(resolve));
         finish[0]();
         await saves[0];
+        await started();
         finish[1]();
         await saves[1];
+        await started();
         // the last hide is still being saved: showing the column again must be written after it
         expect(results._sharedPrefsChanged(key, shown)).to.be.true;
         expect(results._sharedPrefsChanged(key, hidden)).to.be.false;
@@ -4346,6 +4351,337 @@ suite('nuxeo-results', () => {
         await results.saveDocPrefs(path, 'documentPrefs.table', { scope: 'all' }).catch(() => {});
         const doc = { path, ...ownPrefs({ order: [0], scope: 'document' }) };
         expect(results._getDocumentPrefs(doc, 'first-save-fails')).to.deep.equal({ order: [0], scope: 'document' });
+      });
+
+      // A request the test ends when it wants
+      const pendingRequest = () => {
+        const request = {};
+        request.promise = new Promise((resolve, reject) => {
+          request.resolve = resolve;
+          request.reject = reject;
+        });
+        return request;
+      };
+
+      // A document left and opened again before a save ends is shown by another table: the layout is stamped again
+      const otherTable = async (user) => {
+        const other = await fixture(html` <nuxeo-results name="table"></nuxeo-results> `);
+        await flush();
+        other._connectedUserId = user;
+        return other;
+      };
+
+      test('saves of a document from two tables run one after another, so the newer one is stored', async () => {
+        const { path, read } = overlapSetup('two-tables-doc');
+        const other = await otherTable('two-tables-doc');
+        const first = pendingRequest();
+        const putFirst = sinon.stub(results, '_putDocPreference').returns(first.promise);
+        const putSecond = sinon.stub(other, '_putDocPreference').resolves();
+        const a = results.saveDocPrefs(path, 'documentPrefs.table', { order: [1], scope: 'all' });
+        const b = other.saveDocPrefs(path, 'documentPrefs.table', { order: [2], scope: 'document' });
+        await new Promise((resolve) => setTimeout(resolve));
+        expect(putFirst).to.have.been.calledOnce;
+        // the newer save waits for the older one, so it cannot be overwritten by it
+        expect(putSecond).to.not.have.been.called;
+        first.resolve();
+        await Promise.all([a, b]);
+        expect(putSecond).to.have.been.calledOnce;
+        expect(read()).to.deep.equal({ order: [2], scope: 'document' });
+      });
+
+      test('a shared save failing after another table saved the same layout keeps what that one stored', async () => {
+        const user = 'two-tables-layout';
+        overlapSetup(user);
+        const other = await otherTable(user);
+        const first = pendingRequest();
+        const putFirst = sinon.stub(results, '_putGlobalPreference').returns(first.promise);
+        const putSecond = sinon.stub(other, '_putGlobalPreference').rejects({ status: 500 });
+        const hidden = { columns: { 'dc:title': { hidden: true } } };
+        const a = results.saveLayoutPrefs('layoutPrefs.Folder', hidden);
+        const b = other.saveLayoutPrefs('layoutPrefs.Folder', { columns: { 'dc:title': { hidden: false } } });
+        await new Promise((resolve) => setTimeout(resolve));
+        first.resolve();
+        await a;
+        await b.catch(() => {});
+        expect(putFirst).to.have.been.calledOnce;
+        expect(putSecond).to.have.been.calledOnce;
+        // a folder opened next shows the columns the first save stored
+        sinon.stub(results, '_getAllGlobalPreferencesOnce').resolves({});
+        await results._loadDocPrefs(true, { path: `/default-domain/${user}-next` }, user, 'layoutPrefs.Folder');
+        expect(results.docPrefs).to.deep.equal(hidden);
+      });
+
+      test('an older save ending while the grid shows does not replace the newer columns', async () => {
+        const { path } = overlapSetup('older-save-grid');
+        const first = pendingRequest();
+        const second = pendingRequest();
+        const put = sinon.stub(results, '_putDocPreference');
+        put.onFirstCall().returns(first.promise);
+        put.onSecondCall().returns(second.promise);
+        const older = { columns: { 'dc:title': { hidden: true } }, scope: 'all' };
+        const newer = { columns: { 'dc:title': { hidden: false } }, scope: 'document' };
+        const a = results.saveDocPrefs(path, 'documentPrefs.table', older);
+        const b = results.saveDocPrefs(path, 'documentPrefs.table', newer);
+        results.displayMode = 'grid';
+        first.resolve();
+        await a;
+        expect(results.docPrefs).to.not.deep.equal(older);
+        second.resolve();
+        await b;
+        expect(results.docPrefs).to.deep.equal(newer);
+      });
+
+      test('a resize while "All documents" is being saved shows the shared columns, with the new width', async () => {
+        const own = { columns: { 'dc:creator': { hidden: false, width: '120px' } } };
+        await ownBackSetup('all-resize', own);
+        results.view.settings = own;
+        const choice = pendingRequest();
+        const putDoc = sinon.stub(results, '_putDocPreference').resolves();
+        putDoc.onFirstCall().returns(choice.promise);
+
+        results._onSettingsScopeSelected({ detail: { scope: 'all' } });
+        // the dialog is closed, and a column resized before the choice is saved
+        results.view.settings = { columns: { 'dc:creator': { hidden: false, width: '200px' } } };
+        results._saveViewSettings();
+        choice.resolve();
+        await settle();
+
+        expect(results.docPrefs.columns['dc:creator']).to.include({ hidden: true, width: '200px' });
+      });
+
+      test('a choice failing after the document is loaded again goes back once the dialog is closed', async () => {
+        const own = { columns: { 'dc:creator': { hidden: false } } };
+        await ownBackSetup('closed-dialog', own);
+        results.view.settings = own;
+        const choice = pendingRequest();
+        sinon.stub(results, '_putDocPreference').returns(choice.promise);
+
+        // picked with column changes pending in the dialog, closed afterwards
+        const dialog = { pendingChanges: true };
+        results._onSettingsScopeSelected({
+          detail: { scope: 'all', pendingChanges: true },
+          composedPath: () => [dialog],
+        });
+        dialog.pendingChanges = false;
+        // the document is loaded again while the choice is being saved
+        results._loadDocPrefs(true, results.document, 'closed-dialog', 'layoutPrefs.Folder');
+        await settle();
+        expect(results._settingsScope).to.equal('all');
+
+        choice.reject({ status: 500 });
+        await settle();
+        // nothing is pending in the dialog any more: the choice goes back to what is stored
+        expect(results._settingsScope).to.equal('document');
+      });
+
+      test('a column hidden while the shared columns are still loading is kept for this document only', async () => {
+        const user = 'slow-first-load';
+        results._connectedUserChanged(`${user}-b`, `${user}-a`);
+        results._connectedUserId = user;
+        const shared = pendingRequest();
+        sinon.stub(results, '_getAllGlobalPreferencesOnce').returns(shared.promise);
+        results._isRestoring = false;
+        results.displayMode = 'table';
+        results._settings = {};
+        results.view = createMockView({
+          columns: [{ field: 'dc:title' }],
+          settings: { columns: { 'dc:title': { hidden: false } } },
+        });
+        const path = `/default-domain/${user}`;
+        results.document = { path, type: 'Folder' };
+        await settle();
+
+        // the user hides the Title column before the shared columns are known
+        results.view.settings = { columns: { 'dc:title': { hidden: true } } };
+        sinon.stub(results, '_debounceSave').callsFake((_, fn) => fn());
+        const putDoc = sinon.stub(results, '_putDocPreference').resolves();
+        results._saveViewSettings();
+        await settle();
+        expect(putDoc.lastCall.args[2]).to.deep.equal({ columns: { 'dc:title': { hidden: true } }, scope: 'document' });
+
+        // the shared columns, known late, don't undo it
+        shared.resolve({ 'layoutPrefs.Folder': '{"columns":{"dc:title":{"hidden":false}}}' });
+        await settle();
+        expect(results._settingsScope).to.equal('document');
+        expect(results.view.settings.columns['dc:title'].hidden).to.equal(true);
+      });
+
+      test('a save ending after the table came back from the grid shows the saved columns', async () => {
+        const own = { columns: { 'dc:creator': { hidden: false, width: '120px' } } };
+        await ownBackSetup('mode-round-trip', own);
+        results.view.settings = own;
+        const save = pendingRequest();
+        sinon.stub(results, '_putDocPreference').returns(save.promise);
+        sinon.stub(results, '_debounceSave').callsFake((_, fn) => fn());
+
+        // the user hides a column, saved for this document only
+        const hidden = { columns: { 'dc:creator': { hidden: true, width: '120px' } } };
+        results.view.settings = hidden;
+        results._saveViewSettings();
+        // the grid shows, then the table again before the save ends: the stored columns are shown again meanwhile
+        results._applyDocPrefsImpl(true, results.docPrefs, results.view);
+        expect(results.view.settings.columns['dc:creator'].hidden).to.equal(false);
+
+        save.resolve();
+        await settle();
+        expect(results.docPrefs).to.deep.equal({ ...hidden, scope: 'document' });
+        expect(results.view.settings.columns['dc:creator'].hidden).to.equal(true);
+      });
+
+      test('an "All documents" save ending after the grid round trip shows the shared columns', async () => {
+        const own = { columns: { 'dc:creator': { hidden: false, width: '120px' } } };
+        await ownBackSetup('all-round-trip', own, 'all');
+        expect(results.view.settings.columns['dc:creator']).to.include({ hidden: true, width: '120px' });
+        const save = pendingRequest();
+        sinon.stub(results, '_putDocPreference').returns(save.promise);
+        sinon.stub(results, '_putGlobalPreference').resolves();
+        sinon.stub(results, '_debounceSave').callsFake((_, fn) => fn());
+
+        // the user resizes the column
+        results.view.settings = { columns: { 'dc:creator': { hidden: true, width: '300px' } } };
+        results._saveViewSettings();
+        // the grid shows, then the table again before the save ends: the stored settings are shown meanwhile
+        results._applyDocPrefsImpl(true, results.docPrefs, results.view);
+        expect(results.view.settings.columns['dc:creator'].width).to.equal('120px');
+        // another folder of the type shows the column again meanwhile, for all of them
+        await results.saveLayoutPrefs('layoutPrefs.Folder', { columns: { 'dc:creator': { hidden: false } } });
+
+        save.resolve();
+        await settle();
+        // the new width, with the columns shared now
+        expect(results.view.settings.columns['dc:creator']).to.include({ hidden: false, width: '300px' });
+        expect(results._settingsScope).to.equal('all');
+      });
+
+      test('a change still to be saved is kept when an older save of the document ends', async () => {
+        const own = { columns: { 'dc:creator': { hidden: false, width: '120px' } } };
+        const path = await ownBackSetup('change-to-save', own);
+        const save = pendingRequest();
+        sinon.stub(results, '_putDocPreference').returns(save.promise);
+        const resized = { columns: { 'dc:creator': { hidden: false, width: '300px' } }, scope: 'document' };
+        const saving = results.saveDocPrefs(path, 'documentPrefs.table', resized);
+
+        // the grid shows, then the table again with the stored width; the user then sets that width, a change still to
+        // be saved when the older save ends
+        results._applyDocPrefsImpl(true, results.docPrefs, results.view);
+        results.view.settings = { columns: { 'dc:creator': { hidden: false, width: '120px' } } };
+        results._saveViewSettings();
+        save.resolve();
+        await saving;
+        await settle();
+        expect(results.view.settings.columns['dc:creator'].width).to.equal('120px');
+        results._docPrefsSaveDebouncer.cancel();
+      });
+
+      test('a column shown again in the open dialog after the choice is kept when the choice is saved', async () => {
+        const own = { columns: { 'dc:creator': { hidden: false, width: '120px' } } };
+        await ownBackSetup('dialog-undo', own, 'all');
+        const shown = results._deepClone(results.view.settings);
+        const choice = pendingRequest();
+        sinon.stub(results, '_putDocPreference').returns(choice.promise);
+
+        // in the open dialog, the user shows Creator, picks "This document only", then hides it again
+        results.view.settings = { columns: { 'dc:creator': { ...shown.columns['dc:creator'], hidden: false } } };
+        const dialog = { pendingChanges: true };
+        results._onSettingsScopeSelected({
+          detail: { scope: 'document', pendingChanges: true },
+          composedPath: () => [dialog],
+        });
+        results.view.settings = shown;
+        choice.resolve();
+        await settle();
+        expect(results.view.settings).to.deep.equal(shown);
+      });
+
+      // The shared columns load slowly on the first visit: a change made meanwhile, saved 300ms later
+      const slowLoadSetup = async (user) => {
+        results._connectedUserChanged(`${user}-b`, `${user}-a`);
+        results._connectedUserId = user;
+        const shared = pendingRequest();
+        sinon.stub(results, '_getAllGlobalPreferencesOnce').returns(shared.promise);
+        results._isRestoring = false;
+        results.displayMode = 'table';
+        results._settings = {};
+        results.view = createMockView({
+          columns: [{ field: 'dc:title' }],
+          settings: { columns: { 'dc:title': { hidden: false } } },
+        });
+        const path = `/default-domain/${user}`;
+        results.document = { path, type: 'Folder' };
+        await settle();
+        return shared;
+      };
+
+      test('a column hidden while the shared columns load stays hidden when they come before it is saved', async () => {
+        const shared = await slowLoadSetup('slow-load-before-save');
+        const putDoc = sinon.stub(results, '_putDocPreference').resolves();
+
+        // the user hides the Title column; the shared columns come before the change is saved
+        results.view.settings = { columns: { 'dc:title': { hidden: true } } };
+        results._saveViewSettings();
+        shared.resolve({ 'layoutPrefs.Folder': '{"columns":{"dc:title":{"hidden":false}}}' });
+        await settle();
+        expect(results.view.settings.columns['dc:title'].hidden).to.equal(true);
+
+        results._docPrefsSaveDebouncer.flush();
+        await settle();
+        expect(putDoc.lastCall.args[2]).to.deep.equal({ columns: { 'dc:title': { hidden: true } }, scope: 'document' });
+        expect(results.view.settings.columns['dc:title'].hidden).to.equal(true);
+      });
+
+      test('a resize while the shared columns load is shown once saved, with the shared columns', async () => {
+        const shared = await slowLoadSetup('slow-load-resize');
+        sinon.stub(results, '_putDocPreference').resolves();
+
+        // the user resizes the Title column; the shared columns come before the change is saved, without it
+        results.view.settings = { columns: { 'dc:title': { hidden: false, width: '300px' } } };
+        results._saveViewSettings();
+        shared.resolve({ 'layoutPrefs.Folder': '{"columns":{"dc:title":{"hidden":false}}}' });
+        await settle();
+
+        results._docPrefsSaveDebouncer.flush();
+        await settle();
+        expect(results.view.settings.columns['dc:title']).to.include({ hidden: false, width: '300px' });
+      });
+
+      test('a failed "This document only" shows the shared columns again, despite a change dropped before', async () => {
+        const own = { columns: { 'dc:creator': { hidden: false, width: '120px' } } };
+        const path = await ownBackSetup(
+          'dropped-change',
+          { ...own, ownColumns: { 'dc:creator': { hidden: false } } },
+          'all',
+        );
+        expect(results.view.settings.columns['dc:creator'].hidden).to.equal(true);
+        sinon.stub(console, 'warn');
+        sinon.stub(results, 'notify');
+        sinon.stub(results, '_putDocPreference').rejects({ status: 500 });
+
+        // a change of the columns shown whose save an earlier choice dropped, then "This document only", not saved
+        results.__visibilityChanged = path;
+        results._onSettingsScopeSelected({ detail: { scope: 'document' } });
+        expect(results.view.settings.columns['dc:creator'].hidden).to.equal(false);
+        await settle();
+
+        // back to all documents, showing the shared columns
+        expect(results._settingsScope).to.equal('all');
+        expect(results.view.settings.columns['dc:creator'].hidden).to.equal(true);
+      });
+
+      test('a save read by a load of the document before it ends leaves what the load shows', async () => {
+        const own = { columns: { 'dc:creator': { hidden: false, width: '120px' } } };
+        const path = await ownBackSetup('read-by-load', own, 'all');
+        const save = pendingRequest();
+        sinon.stub(results, '_putDocPreference').returns(save.promise);
+        const resized = { columns: { 'dc:creator': { hidden: false, width: '200px' } } };
+        results.view.settings = resized;
+        const saving = results.saveDocPrefs(path, 'documentPrefs.table', { ...resized, scope: 'all' });
+
+        // the document is loaded again before the save ends: its width, with the shared columns
+        results._loadDocPrefs(true, results.document, 'read-by-load', 'layoutPrefs.Folder');
+        expect(results.docPrefs.columns['dc:creator']).to.include({ hidden: true, width: '200px' });
+        save.resolve();
+        await saving;
+        expect(results.docPrefs.columns['dc:creator']).to.include({ hidden: true, width: '200px' });
       });
     });
 

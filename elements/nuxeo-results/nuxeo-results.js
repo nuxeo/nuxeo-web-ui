@@ -96,11 +96,43 @@ function startCachedSave(cache, key, value) {
   };
 }
 
-// Runs `write`, the save of `value` under `key`, with the value read from `cache` meanwhile (see `startCachedSave`).
+// Writes in progress, per cache and key, from every table: e.g. a document left and opened again before a save ends
+// is shown by another table, as the layout is stamped again.
+const __writesInProgress = new WeakMap();
+
+// Runs `write` once the writes started before under the same key have ended, so an older write never lands after a
+// newer one, nor ends after it: saves then end in the order they started.
+function queueWrite(cache, key, write) {
+  let writes = __writesInProgress.get(cache);
+  if (!writes) {
+    writes = new Map();
+    __writesInProgress.set(cache, writes);
+  }
+  const previous = writes.get(key);
+  // started at once when no other write is in progress
+  const next = previous ? previous.catch(() => {}).then(write) : new Promise((resolve) => resolve(write()));
+  writes.set(key, next);
+  const end = () => {
+    if (writes.get(key) === next) {
+      writes.delete(key);
+    }
+  };
+  next.then(end, end);
+  return next;
+}
+
+// Whether a write under `key` is still to end, e.g. one started after a write that failed.
+function isWriteInProgress(cache, key) {
+  const writes = __writesInProgress.get(cache);
+  return writes ? writes.has(key) : false;
+}
+
+// Runs `write`, the save of `value` under `key`, after those started before it, with the value read from `cache`
+// meanwhile (see `startCachedSave`).
 async function saveCached(cache, key, value, write) {
   const save = startCachedSave(cache, key, value);
   try {
-    await write();
+    await queueWrite(cache, key, write);
   } catch (error) {
     save.failed();
     throw error;
@@ -902,9 +934,22 @@ Polymer({
     this.__restoringLocal = true;
     try {
       view.settings = settings;
+      this._rememberApplied(view);
     } finally {
       this.__restoringLocal = false;
     }
+  },
+
+  // Remembers the settings the table shows once applied by code rather than changed by the user, and counts them (see
+  // `_userChangedViewSince`).
+  _rememberApplied(view) {
+    this.__appliedSettings = this._comparableSettings(view.settings);
+    this.__appliedCount = this._appliedCount() + 1;
+  },
+
+  // How many settings were applied to the table by code so far.
+  _appliedCount() {
+    return this.__appliedCount || 0;
   },
 
   _selectAllChanged() {
@@ -1065,6 +1110,7 @@ Polymer({
         const settings = this._filterSettingsByCapabilities(this.view, this._settings[this.displayMode]);
         if (settings !== undefined) {
           this.view.settings = settings;
+          this._rememberApplied(this.view);
         }
       }
     }
@@ -1151,6 +1197,8 @@ Polymer({
         const storageName = this._localStorageName;
         const scopeVersion = this._getScopeVersion(docPath, docKey);
         const settings = this._deepClone(this.view.settings);
+        // tells whether settings are applied to the table after these are taken from it, until they are saved
+        const applied = this._appliedCount();
         // the document's own columns, kept while it is on "All documents of this type"
         const ownColumns = this._ownColumns(this._getDocumentPrefs(this.document, this._getUserId()));
         this._trackShownVisibility(docPath, settings);
@@ -1165,25 +1213,25 @@ Polymer({
           this.__visibilityChanged = null;
           let save;
           if (documentOnly) {
-            save = this.saveDocPrefs(docPath, docKey, this._markDocumentOnly(settings));
+            save = this.saveDocPrefs(docPath, docKey, this._markDocumentOnly(settings), applied);
           } else if (allDocuments) {
             // the columns shown are shared by the layout; width, order, sort and filters stay with this document
             const shared = this._visibilityOnly(settings);
             const shareColumns = visibilityChanged && this._sharedPrefsChanged(layoutKey, shared);
             save = Promise.all([
               shareColumns ? this.saveLayoutPrefs(layoutKey, shared) : null,
-              this.saveDocPrefs(docPath, docKey, this._markAllDocuments(settings, ownColumns)),
+              this.saveDocPrefs(docPath, docKey, this._markAllDocuments(settings, ownColumns), applied),
             ]);
           } else if (layoutKey && visibilityChanged) {
             // Nothing chosen yet, so the default, "This document only", applies: the document showed the shared
             // columns until now, and keeps its own from this first change of the columns shown. Chosen at once, so a
             // save right after it, e.g. a resize, keeps the mark; a failed save is told to the user, as any other.
             this._chooseDocumentOnly(docPath);
-            save = this.saveDocPrefs(docPath, docKey, this._markDocumentOnly(settings));
+            save = this.saveDocPrefs(docPath, docKey, this._markDocumentOnly(settings), applied);
           } else {
             // Prefs kept by the document alone (e.g. `prefs-scope="document"`), or a resize, reorder, sort or filter
             // of a document that has chosen nothing yet, which keeps showing the columns shared by the layout.
-            save = this.saveDocPrefs(docPath, docKey, settings);
+            save = this.saveDocPrefs(docPath, docKey, settings, applied);
           }
           save
             .then(() => {
@@ -1577,6 +1625,7 @@ Polymer({
           view.sortOrder = [];
         }
       }
+      this._rememberApplied(view);
     } finally {
       this._isRestoring = false;
     }
@@ -1845,7 +1894,9 @@ Polymer({
   },
 
   // Persists doc-level results prefs (PUT) and updates in-session cache/state so the UI reflects it immediately.
-  async saveDocPrefs(docPath, key, value) {
+  // `applied` tells how many settings were applied to the table when `value` was taken from it (see
+  // `_userChangedViewSince`).
+  async saveDocPrefs(docPath, key, value, applied = this._appliedCount()) {
     if (!docPath) {
       throw new Error('Cannot save doc prefs: missing docPath');
     }
@@ -1861,16 +1912,23 @@ Polymer({
     const cacheKey = this._docCacheKey(userId, docPath, key);
 
     // read at once from the in-session cache, e.g. when the user comes back to the document before the save ends
-    await saveCached(__docPrefsCache, cacheKey, cloned, () =>
-      this._queueDocWrite(cacheKey, () => this._putDocPreference(docPath, key, cloned)),
-    );
-    // Only apply to the view if the user has not moved to another document, nor changed the columns, meanwhile. Another
-    // display mode (e.g. grid) has no columns to compare: the saved ones are applied when the table shows again.
+    await saveCached(__docPrefsCache, cacheKey, cloned, () => this._putDocPreference(docPath, key, cloned));
+    // Only apply to the view if no newer save of the document has started, which shows its own once it ends, and if the
+    // user has not moved to another document, nor changed the columns, meanwhile. Another display mode (e.g. grid) has
+    // no columns to compare: the saved ones are applied when the table shows again.
+    const latest = __docPrefsCache.get(cacheKey) === cloned;
     const otherMode = Boolean(this.displayMode) && this.displayMode !== 'table';
-    const changedSince = !otherMode && this._viewChangedSince(cloned);
-    if ((!this.document || !this.document.path || this.document.path === docPath) && !changedSince) {
-      this.docPrefs = cloned;
+    const sameDocument = !this.document || !this.document.path || this.document.path === docPath;
+    if (!latest || !sameDocument || (!otherMode && this._userChangedViewSince(cloned, applied))) {
+      return;
     }
+    if (this.__docPrefsFrom === cloned) {
+      // the document was loaded since with these settings, which it shows (e.g. with the columns shared by the layout)
+      return;
+    }
+    // The table may show other settings, applied since, e.g. the stored ones again on coming back from the grid: it
+    // shows the saved ones, as loading them would.
+    this.docPrefs = otherMode || !this._viewChangedSince(cloned) ? cloned : this._shownWithSaved(cloned);
   },
 
   // Whether the table settings differ from saved ones (the scope mark and the own columns kept aside). Column changes
@@ -1879,8 +1937,37 @@ Polymer({
     if (!this.view || !this.view.settings) {
       return false;
     }
-    const comparable = (settings) => JSON.stringify({ ...settings, scope: undefined, ownColumns: undefined });
-    return comparable(saved) !== comparable(this._deepClone(this.view.settings));
+    return this._comparableSettings(saved) !== this._comparableSettings(this.view.settings);
+  },
+
+  // Whether the user changed the table since `saved` was taken from it (`applied` tells how many settings were applied
+  // to the table by then): it shows other settings, unless settings were applied since (e.g. the stored ones again
+  // when the table comes back from the grid, or the shared columns once loaded) and it shows those, with no change
+  // still to be saved.
+  _userChangedViewSince(saved, applied) {
+    if (!this._viewChangedSince(saved)) {
+      return false;
+    }
+    const debouncer = this._docPrefsSaveDebouncer;
+    const changeToSave = debouncer ? debouncer.isActive() : false;
+    const appliedSince = this._appliedCount() !== applied;
+    return changeToSave || !appliedSince || this.__appliedSettings !== this._comparableSettings(this.view.settings);
+  },
+
+  // Table settings as compared, with the scope mark and the own columns kept aside.
+  _comparableSettings(settings) {
+    return JSON.stringify({ ...this._deepClone(settings), scope: undefined, ownColumns: undefined });
+  },
+
+  // What the table shows for saved settings: those of the document, with the columns shared by the layout unless it
+  // keeps its own (see `_loadDocPrefs`).
+  _shownWithSaved(saved) {
+    const layoutKey = this._layoutPrefsKey;
+    if (!layoutKey || this._isDocumentOnly(saved)) {
+      return saved;
+    }
+    const shared = this._visibilityOnly(__globalPrefsCache.get(this._cacheKey(this._getUserId(), layoutKey)));
+    return Object.keys(shared).length > 0 ? this._withSharedColumns(saved, shared) : saved;
   },
 
   // Persists the columns shown by every document with the same layout (PUT /me/preferences/<key>), and caches them.
@@ -1896,20 +1983,9 @@ Polymer({
 
     const cloned = this._visibilityOnly(value);
     const cacheKey = this._cacheKey(userId, key);
-    // The latest write is remembered while its request is pending, so a change back to the stored columns is still
-    // written after it. Each write is told apart by itself, not by its columns: an older write of the same columns
-    // finishing first leaves it in place.
-    const write = { json: JSON.stringify(cloned) };
-    this.__queuedLayoutPrefs = this.__queuedLayoutPrefs || new Map();
-    this.__queuedLayoutPrefs.set(cacheKey, write);
-    try {
-      // shown at once to the documents of the layout opened meanwhile
-      await saveCached(__globalPrefsCache, cacheKey, cloned, () => this._putGlobalPreference(key, cloned));
-    } finally {
-      if (this.__queuedLayoutPrefs.get(cacheKey) === write) {
-        this.__queuedLayoutPrefs.delete(cacheKey);
-      }
-    }
+    // shown at once to the documents of the layout opened meanwhile, and written after the writes of the same columns
+    // started before, from any table
+    await saveCached(__globalPrefsCache, cacheKey, cloned, () => this._putGlobalPreference(key, cloned));
   },
 
   // Returns the stable preference key used to store/retrieve results table prefs on a document.
@@ -1971,6 +2047,7 @@ Polymer({
     this.__docPrefsPending = false;
     // Reset state and trigger observer with empty prefs first
     this.__hasBackendDocPrefs = false;
+    this.__docPrefsFrom = null;
     this.docPrefs = {};
     this._settingsScope = null;
 
@@ -1996,6 +2073,7 @@ Polymer({
     const ownPrefs = this._getDocumentPrefs(document, userId);
     if (this._isDocumentOnly(ownPrefs)) {
       this._settingsScope = 'document';
+      this.__docPrefsFrom = ownPrefs;
       this.docPrefs = ownPrefs;
       this.__hasBackendDocPrefs = true;
       return undefined;
@@ -2038,8 +2116,8 @@ Polymer({
       .then((prefs) => {
         if (loadId === this.__docPrefsLoadId) {
           this.__docPrefsPending = false;
-          if (keepShown != null && keepShown()) {
-            // the user changed the columns while they were loading: keep them, to be saved when the dialog closes
+          if (this._keepShownAfterLoad(keepShown, document.path)) {
+            // the user changed the columns while they were loading: keep them, to be saved
             return;
           }
           this._useLayoutPrefs(prefs, document, userId);
@@ -2053,7 +2131,9 @@ Polymer({
   _useLayoutPrefs(prefs, document, userId) {
     const shared = this._visibilityOnly(prefs);
     if (Object.keys(shared).length > 0) {
-      this.docPrefs = this._withSharedColumns(this._getDocumentPrefs(document, userId), shared);
+      const own = this._getDocumentPrefs(document, userId);
+      this.__docPrefsFrom = own;
+      this.docPrefs = this._withSharedColumns(own, shared);
       this.__hasBackendDocPrefs = true;
       return;
     }
@@ -2065,6 +2145,7 @@ Polymer({
     const cached = __docPrefsCache.has(this._docCacheKey(userId, document.path, this._getDocResultsPrefsKey()));
     const prefs = this._getDocumentPrefs(document, userId);
     if (prefs) {
+      this.__docPrefsFrom = prefs;
       this.docPrefs = prefs;
       // Mark that we have backend prefs: always when read from the document, only if not empty when cached
       this.__hasBackendDocPrefs = !cached || Object.keys(prefs).length > 0;
@@ -2160,10 +2241,15 @@ Polymer({
   },
 
   // The first change of the columns shown, on a document that has chosen nothing yet, keeps them for this document
-  // only, the default. Not when the user has moved to another document since.
+  // only, the default. Not when the user has moved to another document since. The shared columns, if still loading,
+  // are not shown over them.
   _chooseDocumentOnly(docPath) {
     if (!this._settingsScope && this.document && this.document.path === docPath) {
       this._settingsScope = 'document';
+      if (this.__docPrefsPending) {
+        this.__docPrefsLoadId += 1;
+        this.__docPrefsPending = false;
+      }
     }
   },
 
@@ -2213,17 +2299,21 @@ Polymer({
     const shownAtChoice = this._deepClone(this.view.settings);
     // what the table shows with the choice: the columns shown when it was made, or the document's own ones given back
     let shownWithChoice = shownAtChoice;
-    // Whether the user changed columns in the open dialog. The dialog is checked each time, as the user may change a
-    // column meanwhile, and even close the dialog.
-    const source = e.composedPath != null ? e.composedPath()[0] : undefined;
-    const pendingChanges = () => Boolean((e.detail && e.detail.pendingChanges) || (source && source.pendingChanges));
+    // whether the user has column changes pending in the open dialog: when picking the choice, which is made with them,
+    // and now
+    const { atChoice: pendingAtChoice, now: pendingChanges } = this._pendingChangesOf(e);
     // Whether the table must keep what it shows rather than show the shared columns again: with column changes pending
-    // in the open dialog, or made since the choice.
-    const keepShown = () => pendingChanges() || this._viewChangedSince(shownWithChoice);
+    // in the open dialog or still to be saved, or columns shown or hidden since the choice. A resize, reorder or sort
+    // made since is shown with the shared columns.
+    const keepShown = () =>
+      pendingChanges() || this.__visibilityChanged === docPath || this._visibilityChangedSince(shownWithChoice);
+    // With column changes pending in the open dialog, closing it saves the columns shown then, even if the change is
+    // undone meanwhile. A change of the columns made before the choice is not shared, as its save no longer applies.
+    this.__visibilityChanged = pendingAtChoice ? docPath : null;
     let save;
     if (scope === 'document') {
       // keep the current columns for this document only, or its own ones back from "All documents of this type"
-      shownWithChoice = this._giveOwnColumnsBack(stored, shownAtChoice, previousScope, pendingChanges());
+      shownWithChoice = this._giveOwnColumnsBack(stored, shownAtChoice, previousScope, pendingAtChoice);
       save = this.saveDocPrefs(docPath, docKey, this._markDocumentOnly(this._deepClone(shownWithChoice)));
     } else {
       // show the columns shared by the layout again; the document keeps its own width, order, sort and filters
@@ -2234,14 +2324,12 @@ Polymer({
       }
       // With column changes pending in the open dialog, keep what is shown: closing it saves those columns for all
       // documents of the type. Otherwise show the shared columns again once saved.
-      if (e.detail && e.detail.pendingChanges) {
-        // the columns shown when the dialog closes are shared, even if the change is undone meanwhile
-        this.__visibilityChanged = docPath;
-      }
       // the document's own columns are kept, to be given back if it goes back to "This document only"
-      const ownColumns = this._ownColumnsToKeep(stored, shownAtChoice, previousScope, pendingChanges());
+      const ownColumns = this._ownColumnsToKeep(stored, shownAtChoice, previousScope, pendingAtChoice);
       save = this.saveDocPrefs(docPath, docKey, this._markAllDocuments(shownAtChoice, ownColumns)).then(() => {
         if (!keepShown() && isLatest() && this.document && this.document.path === docPath) {
+          // a resize, reorder or sort still to be saved is stored first, so the shared columns are shown with it
+          this._flushDocPrefsSave();
           this._loadDocPrefs(true, this.document, this._connectedUserId, this._layoutPrefsKey, keepShown);
         }
       });
@@ -2267,6 +2355,16 @@ Polymer({
       });
   },
 
+  // Whether the user has column changes pending in the dialog that fired `e`: when the choice was picked, and now. The
+  // dialog is asked each time, as the user may change a column meanwhile, and close it; with a view that cannot be
+  // asked, those pending when the choice was picked count.
+  _pendingChangesOf(e) {
+    const source = e.composedPath != null ? e.composedPath()[0] : undefined;
+    const asked = source != null && 'pendingChanges' in source;
+    const atChoice = (e.detail ? Boolean(e.detail.pendingChanges) : false) || (asked && Boolean(source.pendingChanges));
+    return { atChoice, now: () => (asked ? Boolean(source.pendingChanges) : atChoice) };
+  },
+
   // The choice of where column changes apply could not be saved: go back to the previous one, so the screen matches
   // what is stored. Not when a newer choice was made since, nor when a newer save is queued: that save stores the
   // columns with this choice, so keeping it keeps the screen and what is stored in step. Nor when the columns were
@@ -2274,8 +2372,8 @@ Polymer({
   // more, from what is stored.
   _scopeNotSaved(choice) {
     const { docPath, docKey, previousScope, previousLocal } = choice;
-    const newerSave =
-      this.__docPrefsWrites != null && this.__docPrefsWrites.has(this._docCacheKey(choice.userId, docPath, docKey));
+    // a save started after the failed one, from any table, is still to end
+    const newerSave = isWriteInProgress(__docPrefsCache, this._docCacheKey(choice.userId, docPath, docKey));
     if (!choice.isLatest() || !this.document || this.document.path !== docPath || newerSave) {
       return;
     }
@@ -2290,27 +2388,30 @@ Polymer({
       this.set('_settings.table', previousLocal);
       this.saveSettings();
     }
-    if (loadedSince || (previousScope !== 'document' && !choice.keepShown())) {
-      // Picking the choice stopped the shared columns from loading, or the document was loaded with the choice being
-      // saved: load it again. Not over column changes pending in the dialog: they stay shown, and are saved on Done
-      // with the previous choice.
+    // Picking the choice stopped the shared columns from loading, or the document was loaded with the choice being
+    // saved: load it again. Not over column changes pending in the dialog: they stay shown, and are saved on Done with
+    // the previous choice.
+    const reload = loadedSince || (previousScope !== 'document' && !choice.keepShown());
+    // a change of the columns still to be saved with the failed choice is dropped with it
+    this.__visibilityChanged = null;
+    if (reload) {
       this._loadDocPrefs(true, this.document, this._connectedUserId, this._layoutPrefsKey);
     }
   },
 
-  // Runs writes to the same document preference one after another, so an older write never lands after a newer one.
-  async _queueDocWrite(cacheKey, write) {
-    this.__docPrefsWrites = this.__docPrefsWrites || new Map();
-    const previous = this.__docPrefsWrites.get(cacheKey) || Promise.resolve();
-    const next = previous.catch(() => {}).then(write);
-    this.__docPrefsWrites.set(cacheKey, next);
-    try {
-      await next;
-    } finally {
-      if (this.__docPrefsWrites.get(cacheKey) === next) {
-        this.__docPrefsWrites.delete(cacheKey);
-      }
+  // Saves at once a change of the table still waiting to be saved, if any.
+  _flushDocPrefsSave() {
+    if (this._docPrefsSaveDebouncer) {
+      this._docPrefsSaveDebouncer.flush();
     }
+  },
+
+  // Whether the columns shown differ from those of `settings`.
+  _visibilityChangedSince(settings) {
+    const shown = this.view ? this.view.settings : undefined;
+    return (
+      Boolean(shown) && JSON.stringify(this._visibilityOnly(settings)) !== JSON.stringify(this._visibilityOnly(shown))
+    );
   },
 
   // Only which columns are shown is shared by the layout; width, order, sort and filters stay with each document.
@@ -2365,12 +2466,8 @@ Polymer({
   // Whether the shared columns differ from the latest ones stored or being stored, so unchanged columns aren't written
   // again.
   _sharedPrefsChanged(layoutKey, shared) {
-    const cacheKey = this._cacheKey(this._getUserId(), layoutKey);
-    const queued = this.__queuedLayoutPrefs != null ? this.__queuedLayoutPrefs.get(cacheKey) : undefined;
-    if (queued !== undefined) {
-      return queued.json !== JSON.stringify(shared);
-    }
-    const cached = __globalPrefsCache.get(cacheKey);
+    // the cache holds the latest columns being stored, from any table, as soon as their save starts
+    const cached = __globalPrefsCache.get(this._cacheKey(this._getUserId(), layoutKey));
     return !cached || JSON.stringify(cached) !== JSON.stringify(shared);
   },
 
@@ -2382,7 +2479,11 @@ Polymer({
   },
 
   _applyDocPrefsImpl(enabled, prefs, view) {
-    if (!enabled || !view || this.__docPrefsPending) {
+    if (!enabled || !view) {
+      return;
+    }
+    if (this.__docPrefsPending) {
+      this._keepShownWhileLoading(view);
       return;
     }
 
@@ -2436,6 +2537,34 @@ Polymer({
     if (view.columns && (shownPath !== path || value !== before)) {
       this.__shownVisibility = { path, value };
     }
+  },
+
+  // Nothing is applied until the shared columns are known: a change of the columns shown meanwhile is told from what
+  // the table shows, so the first one is kept for this document only, as once they are known.
+  _keepShownWhileLoading(view) {
+    const path = this.document != null ? this.document.path : undefined;
+    this._keepShownVisibility(view, path, JSON.stringify(this._visibilityOnly(view.settings)));
+  },
+
+  // Whether the table keeps what it shows once the shared columns are loaded for the document at `path`: as told by
+  // `keepShown`, when given, or when the user changed the columns shown while they were loading.
+  _keepShownAfterLoad(keepShown, path) {
+    return (keepShown != null && keepShown()) || this._columnsChangedWhileLoading(path);
+  },
+
+  // Whether the user changed the columns shown while the shared ones were loading: a change still to be saved, or one
+  // shown in the open dialog, which differs from what the table showed and from the settings applied to it.
+  _columnsChangedWhileLoading(path) {
+    if (this.__visibilityChanged === path) {
+      return true;
+    }
+    const shown = this.__shownVisibility;
+    const settings = this.view ? this.view.settings : undefined;
+    if (!settings || shown == null || shown.path !== path) {
+      return false;
+    }
+    const visibility = JSON.stringify(this._visibilityOnly(settings));
+    return shown.value !== visibility && this.__appliedSettings !== this._comparableSettings(settings);
   },
   // -------------------------
   // Mode decision functions
