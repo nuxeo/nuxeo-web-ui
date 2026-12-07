@@ -109,8 +109,10 @@ function queueWrite(cache, key, write) {
     __writesInProgress.set(cache, writes);
   }
   const previous = writes.get(key);
+  // a write throwing at once fails as one that rejects
+  const run = async () => write();
   // started at once when no other write is in progress
-  const next = previous ? previous.catch(() => {}).then(write) : new Promise((resolve) => resolve(write()));
+  const next = previous ? previous.catch(() => {}).then(run) : run();
   writes.set(key, next);
   const end = () => {
     if (writes.get(key) === next) {
