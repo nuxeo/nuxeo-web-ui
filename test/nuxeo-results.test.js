@@ -2615,7 +2615,7 @@ suite('nuxeo-results', () => {
         });
       });
 
-      test('choosing all documents saves the settings shown, marked so, and shows the shared columns', async () => {
+      test('choosing all documents saves the settings shown, with own columns, and shows the shared ones', async () => {
         sinon.stub(results, '_getAllGlobalPreferencesOnce').resolves({});
         results.document = { path: '/default-domain/scope-e', type: 'Folder' };
         results.view = createMockView();
@@ -2634,9 +2634,11 @@ suite('nuxeo-results', () => {
 
         expect(results._settingsScope).to.equal('all');
         expect(results._settings.table).to.be.null;
+        // its own columns are kept, to be given back if it goes back to "This document only"
         expect(putStub).to.have.been.calledOnceWith('/default-domain/scope-e', 'documentPrefs.table', {
           ...settings,
           scope: 'all',
+          ownColumns: { 'dc:title': { hidden: true } },
         });
         expect(loadStub).to.have.been.calledOnce;
       });
@@ -4086,7 +4088,7 @@ suite('nuxeo-results', () => {
       });
 
       // A document going back to "This document only" gets its own columns back
-      const ownBackSetup = async (user, own) => {
+      const ownBackSetup = async (user, own, mark = 'document') => {
         results._connectedUserChanged(`${user}-b`, `${user}-a`);
         results._connectedUserId = user;
         sinon
@@ -4096,7 +4098,8 @@ suite('nuxeo-results', () => {
         results.displayMode = 'table';
         results._settings = {};
         const path = `/default-domain/${user}`;
-        results.document = { path, type: 'Folder', ...ownPrefs(own ? { ...own, scope: 'document' } : {}) };
+        const stored = own ? { ...own, ...(mark ? { scope: mark } : {}) } : {};
+        results.document = { path, type: 'Folder', ...ownPrefs(stored) };
         results.view = createMockView();
         await settle();
         return path;
@@ -4148,7 +4151,8 @@ suite('nuxeo-results', () => {
       });
 
       test('back to "This document only", a document that had chosen nothing keeps what it shows', async () => {
-        await ownBackSetup('own-none');
+        // settings saved before the choice, which show Author where the shared columns hide it
+        await ownBackSetup('own-none', { columns: { 'dc:creator': { hidden: false } } }, null);
         expect(results._settingsScope).to.equal(null);
         const shown = { columns: { 'dc:creator': { hidden: true } } };
         results.view.settings = shown;
@@ -4200,6 +4204,148 @@ suite('nuxeo-results', () => {
         expect(results._settingsScope).to.equal('all');
         expect(results.docPrefs.columns['dc:creator'].hidden).to.equal(true);
         expect(results.notify).to.have.been.calledOnce;
+      });
+
+      test('a choice failing after the user came back to the document goes back to what is stored', async () => {
+        const own = { columns: { 'dc:creator': { hidden: false } } };
+        const path = await ownBackSetup('fail-after-back', own);
+        sinon.stub(console, 'warn');
+        sinon.stub(results, 'notify');
+        results.view.settings = own;
+        let fail;
+        sinon.stub(results, '_putDocPreference').returns(
+          new Promise((resolve, reject) => {
+            fail = reject;
+          }),
+        );
+        // "All documents of this type", saved slowly; the user leaves and comes back meanwhile: the choice shows
+        results._onSettingsScopeSelected({ detail: { scope: 'all' } });
+        const doc = results.document;
+        results.document = { path: `${path}-other`, type: 'Folder' };
+        results.document = { ...doc };
+        await settle();
+        expect(results._settingsScope).to.equal('all');
+
+        // the save fails: back to what is stored, "This document only" with the document's own columns
+        fail({ status: 500 });
+        await new Promise((resolve) => setTimeout(resolve));
+        await settle();
+        expect(results._settingsScope).to.equal('document');
+        expect(results.docPrefs.columns['dc:creator'].hidden).to.equal(false);
+        expect(results.notify).to.have.been.calledOnce;
+      });
+
+      test('a change still to be saved is among the own columns kept under all documents', async () => {
+        const own = { columns: { 'dc:creator': { hidden: false }, 'dc:nature': { hidden: true } } };
+        const path = await ownBackSetup('own-latest', own);
+        const putDoc = sinon.stub(results, '_putDocPreference').resolves();
+        let pending;
+        sinon.stub(results, '_debounceSave').callsFake((_, fn) => {
+          pending = fn;
+        });
+        // Nature shown under "This document only", not saved yet when "All documents of this type" is picked
+        const latest = { columns: { 'dc:creator': { hidden: false }, 'dc:nature': { hidden: false } } };
+        results.view.settings = latest;
+        markShown(results, path, own);
+        results._saveViewSettings();
+        results._onSettingsScopeSelected({ detail: { scope: 'all' } });
+        pending();
+        await settle();
+        results.view.settings = { columns: { 'dc:creator': { hidden: true }, 'dc:nature': { hidden: false } } };
+
+        results._onSettingsScopeSelected({ detail: { scope: 'document' } });
+        await settle();
+        expect(putDoc.lastCall.args[2]).to.deep.equal({ ...latest, scope: 'document' });
+      });
+
+      test('own columns the table no longer has are not given back', async () => {
+        const own = { columns: { 'dc:creator': { hidden: false }, 'dc:gone': { hidden: false } } };
+        await ownBackSetup('own-gone', own);
+        // the layout no longer has the dc:gone column
+        results.view.settings = { columns: { 'dc:creator': { hidden: true } } };
+        const putDoc = sinon.stub(results, '_putDocPreference').resolves();
+        // "All documents of this type" with a column change pending: the own columns kept are the stored ones
+        results._onSettingsScopeSelected({ detail: { scope: 'all', pendingChanges: true } });
+        await settle();
+
+        results._onSettingsScopeSelected({ detail: { scope: 'document' } });
+        await settle();
+        expect(putDoc.lastCall.args[2]).to.deep.equal({
+          columns: { 'dc:creator': { hidden: false } },
+          scope: 'document',
+        });
+      });
+
+      test('a document going to all documents and back twice keeps its own columns', async () => {
+        const own = { columns: { 'dc:creator': { hidden: false } } };
+        await ownBackSetup('own-twice', own);
+        const sharedShown = { columns: { 'dc:creator': { hidden: true } } };
+        const putDoc = sinon.stub(results, '_putDocPreference').resolves();
+        for (let i = 0; i < 2; i += 1) {
+          results.view.settings = own;
+          results._onSettingsScopeSelected({ detail: { scope: 'all' } });
+          await settle();
+          results.view.settings = sharedShown;
+          results._onSettingsScopeSelected({ detail: { scope: 'document' } });
+          await settle();
+          expect(putDoc.lastCall.args[2], `round ${i + 1}`).to.deep.equal({ ...own, scope: 'document' });
+        }
+      });
+
+      // Saves of the same document in progress: what is read meanwhile and once they end
+      const overlapSetup = (user) => {
+        results._connectedUserChanged(`${user}-b`, `${user}-a`);
+        results._connectedUserId = user;
+        const path = `/default-domain/${user}`;
+        const read = () => results._getDocumentPrefs({ path }, user);
+        const deferred = () => {
+          const d = {};
+          d.promise = new Promise((resolve, reject) => {
+            d.resolve = resolve;
+            d.reject = reject;
+          });
+          return d;
+        };
+        return { path, read, deferred };
+      };
+
+      test('overlapping saves of a document: the first failing keeps the second, being saved', async () => {
+        const { path, read, deferred } = overlapSetup('overlap-fail-first');
+        const first = deferred();
+        const second = deferred();
+        const put = sinon.stub(results, '_putDocPreference');
+        put.onFirstCall().returns(first.promise);
+        put.onSecondCall().returns(second.promise);
+        const a = results.saveDocPrefs(path, 'documentPrefs.table', { order: [1], scope: 'document' }).catch(() => {});
+        const b = results.saveDocPrefs(path, 'documentPrefs.table', { order: [2], scope: 'all' });
+        first.reject({ status: 500 });
+        await a;
+        expect(read()).to.deep.equal({ order: [2], scope: 'all' });
+        second.resolve();
+        await b;
+        expect(read()).to.deep.equal({ order: [2], scope: 'all' });
+      });
+
+      test('overlapping saves of a document: the second failing leaves the first, saved', async () => {
+        const { path, read, deferred } = overlapSetup('overlap-fail-second');
+        const second = deferred();
+        const put = sinon.stub(results, '_putDocPreference');
+        put.onFirstCall().resolves();
+        put.onSecondCall().returns(second.promise);
+        const a = results.saveDocPrefs(path, 'documentPrefs.table', { order: [1], scope: 'document' });
+        const b = results.saveDocPrefs(path, 'documentPrefs.table', { order: [2], scope: 'all' }).catch(() => {});
+        await a;
+        second.reject({ status: 500 });
+        await b;
+        expect(read()).to.deep.equal({ order: [1], scope: 'document' });
+      });
+
+      test('a failed first save of a document is read from the document again', async () => {
+        const { path } = overlapSetup('first-save-fails');
+        sinon.stub(results, '_putDocPreference').rejects({ status: 500 });
+        await results.saveDocPrefs(path, 'documentPrefs.table', { scope: 'all' }).catch(() => {});
+        const doc = { path, ...ownPrefs({ order: [0], scope: 'document' }) };
+        expect(results._getDocumentPrefs(doc, 'first-save-fails')).to.deep.equal({ order: [0], scope: 'document' });
       });
     });
 
