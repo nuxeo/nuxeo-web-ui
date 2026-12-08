@@ -24,6 +24,11 @@ import {
   ANNOUNCEMENT_UPDATED_EVENT,
 } from '../elements/nuxeo-app/nuxeo-announcement.js';
 
+/** Builds the directory listing the server answers with when the announcement entry exists. */
+const listing = (properties) => {
+  return { entries: [{ id: 'announcement', properties }] };
+};
+
 suite('nuxeo-announcement-management', () => {
   let server;
   let element;
@@ -57,17 +62,31 @@ suite('nuxeo-announcement-management', () => {
     });
 
     test('starts from an empty announcement when none exists yet', async () => {
-      sinon.stub(element.$.announcement, 'get').rejects({ status: 404 });
+      sinon.stub(element.$.announcement, 'get').resolves({ entries: [] });
       await element.refresh();
       expect(element._exists).to.be.false;
       expect(element._entry).to.deep.equal({ enabled: false, message: '', linkUrl: '', linkLabel: '' });
       expect(element.notify).to.not.have.been.called;
     });
 
-    test('reads the reserved announcement entry directly', async () => {
-      sinon.stub(element.$.announcement, 'get').resolves({ id: 'announcement', properties: {} });
+    test('still treats a 404 as no announcement', async () => {
+      sinon.stub(element.$.announcement, 'get').rejects({ status: 404 });
       await element.refresh();
-      expect(element.$.announcement.path).to.equal(ANNOUNCEMENT_ENTRY_PATH);
+      expect(element._exists).to.be.false;
+      expect(element.notify).to.not.have.been.called;
+    });
+
+    test('ignores listing entries other than the reserved announcement', async () => {
+      sinon.stub(element.$.announcement, 'get').resolves({ entries: [{ id: 'other', properties: { message: 'x' } }] });
+      await element.refresh();
+      expect(element._exists).to.be.false;
+      expect(element._entry.message).to.equal('');
+    });
+
+    test('reads the directory listing rather than the entry by id', async () => {
+      sinon.stub(element.$.announcement, 'get').resolves(listing({}));
+      await element.refresh();
+      expect(element.$.announcement.path).to.equal(ANNOUNCEMENT_DIRECTORY_PATH);
     });
 
     test('disables the form while loading and re-enables it once settled', async () => {
@@ -79,7 +98,7 @@ suite('nuxeo-announcement-management', () => {
       );
       const pending = element.refresh();
       expect(element._loading).to.be.true;
-      resolve({ id: 'announcement', properties: {} });
+      resolve(listing({}));
       await pending;
       expect(element._loading).to.be.false;
     });
@@ -111,7 +130,7 @@ suite('nuxeo-announcement-management', () => {
     test('clears the failed state once a later lookup succeeds', async () => {
       const get = sinon.stub(element.$.announcement, 'get');
       get.onFirstCall().rejects({ status: 500 });
-      get.onSecondCall().resolves({ id: 'announcement', properties: { enabled: true, message: 'Back' } });
+      get.onSecondCall().resolves(listing({ enabled: true, message: 'Back' }));
       await element.refresh();
       expect(element._busy).to.be.true;
       await element.refresh();
@@ -145,8 +164,8 @@ suite('nuxeo-announcement-management', () => {
       );
       const first = element.refresh();
       const second = element.refresh();
-      resolvers[1]({ id: 'announcement', properties: { enabled: true, message: 'Newest' } });
-      resolvers[0]({ id: 'announcement', properties: { enabled: true, message: 'Stale' } });
+      resolvers[1](listing({ enabled: true, message: 'Newest' }));
+      resolvers[0](listing({ enabled: true, message: 'Stale' }));
       await Promise.all([first, second]);
       expect(element._entry.message).to.equal('Newest');
     });
@@ -161,7 +180,7 @@ suite('nuxeo-announcement-management', () => {
             rejectFirst = reject;
           }),
         );
-      element.$.announcement.get.onSecondCall().resolves({ id: 'announcement', properties: {} });
+      element.$.announcement.get.onSecondCall().resolves(listing({}));
       const first = element.refresh();
       const second = element.refresh();
       rejectFirst({ name: 'AbortError' });
