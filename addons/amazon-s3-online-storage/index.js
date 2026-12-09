@@ -69,7 +69,7 @@ class S3Provider {
         params: {
           Bucket: this.extraInfo.bucket,
           Key: key,
-          ContentType: file.type,
+          ContentType: file.type || 'application/octet-stream',
           Body: file,
         },
       });
