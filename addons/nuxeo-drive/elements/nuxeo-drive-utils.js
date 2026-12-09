@@ -22,6 +22,22 @@ limitations under the License.
  * encoder that are otherwise duplicated across nuxeo-drive-edit-button,
  * nuxeo-drive-download-button, and nuxeo-drive-upload-button.
  */
+import { config } from '@nuxeo/nuxeo-elements';
+
+/**
+ * Whether the install-help dialog opens after a Drive action.
+ *
+ * Set with `org.nuxeo.web.ui.drive.showInstallDialog.enabled` in nuxeo.conf (default `true`). Only an
+ * explicit `false`, in any case, turns the dialog off: a missing, empty or unrecognised value keeps the
+ * default, so a typo never removes the install guidance. The value is read on every click, so a change
+ * applies after a server restart without rebuilding Web UI.
+ *
+ * @returns {boolean}
+ */
+export function isInstallDialogEnabled() {
+  const value = config.get('drive.showInstallDialog.enabled');
+  return String(value).trim().toLowerCase() !== 'false';
+}
 
 /**
  * Navigates to the given nxdrive:// URL and opens the install-help dialog.
@@ -32,6 +48,9 @@ limitations under the License.
  * - The dialog stays visible behind the prompt with a subtle install hint,
  *   so if Drive is *not* installed the user can expand the install links.
  * - If Drive opened successfully the user simply closes the dialog.
+ *
+ * Administrators who have rolled Drive out to every user can turn the dialog off
+ * (see `isInstallDialogEnabled`); the nxdrive:// URL is still launched.
  *
  * No detection hacks, timeouts, or environment-specific code.
  *
@@ -48,8 +67,8 @@ export function navigateAndShowFallback(element, driveUrl) {
   a.href = driveUrl;
   a.click();
 
-  // Open the install-help dialog behind the browser's native prompt.
-  if (!element.$.dialog.opened) {
+  // Open the install-help dialog behind the browser's native prompt, unless it was turned off.
+  if (isInstallDialogEnabled() && !element.$.dialog.opened) {
     element.$.dialog.toggle();
   }
 }
