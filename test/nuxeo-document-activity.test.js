@@ -306,15 +306,23 @@ suite('nuxeo-document-activity', () => {
       element.$.user.get.restore();
     });
 
-    test('should URL-encode principal names in the request path', async () => {
-      const entity = { 'entity-type': 'user', id: 'a b/c' };
-      const getStub = sinon.stub(element.$.user, 'get').callsFake(() => {
-        expect(element.$.user.path).to.equal('/user/a%20b%2Fc');
-        return Promise.resolve(entity);
-      });
-      await element._fetchPrincipals([{ principalName: 'a b/c', eventId: 'view' }]);
-      expect(getStub).to.have.been.calledOnce;
-      element.$.user.get.restore();
+    test('should encode special characters in principal names only once', async () => {
+      const entity = { 'entity-type': 'user', id: 'test@email.com' };
+      server.respondWith('GET', /\/api\/v1\/user\//, [
+        200,
+        { 'Content-Type': 'application/json' },
+        JSON.stringify(entity),
+      ]);
+      await element._fetchPrincipals([
+        { principalName: 'test@email.com', eventId: 'view' },
+        { principalName: 'a b%c', eventId: 'view' },
+      ]);
+      const urls = server.requests
+        .map((req) => req.url.split('?')[0])
+        .filter((u) => u.includes('/api/v1/user/') && !u.endsWith('/Administrator'));
+      // WEBUI-2467: the client encodes the path once; pre-encoding sent test%2540email.com and 404ed.
+      expect(urls).to.deep.equal(['/api/v1/user/test@email.com', '/api/v1/user/a%20b%25c']);
+      expect(element._principalEntities['test@email.com']).to.deep.equal(entity);
     });
 
     test('should discard stale responses via request-id guard', async () => {
