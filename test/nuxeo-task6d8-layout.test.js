@@ -17,7 +17,7 @@ limitations under the License.
 */
 import '@webcomponents/html-imports/html-imports.min.js';
 import { Polymer } from '@polymer/polymer/polymer-legacy.js';
-import { fixture, html, flush } from '@nuxeo/testing-helpers';
+import { fixture, html, flush, login } from '@nuxeo/testing-helpers';
 import { LayoutBehavior } from '@nuxeo/nuxeo-ui-elements/nuxeo-layout-behavior.js';
 import '@nuxeo/nuxeo-elements/nuxeo-resource.js';
 
@@ -147,15 +147,25 @@ suite('nuxeo-task6d8-layout', () => {
       element.$.user.get.restore();
     });
 
-    test('should URL-encode usernames in the request path', async () => {
-      const entity = { 'entity-type': 'user', id: 'a b/c' };
-      const getStub = sinon.stub(element.$.user, 'get').callsFake(() => {
-        expect(element.$.user.path).to.equal('/user/a%20b%2Fc');
-        return Promise.resolve(entity);
-      });
-      await element._fetchUserParticipants(['user:a b/c']);
-      expect(getStub).to.have.been.calledOnce;
-      element.$.user.get.restore();
+    test('should encode special characters in usernames only once', async () => {
+      const server = await login();
+      try {
+        const entity = { 'entity-type': 'user', id: 'test@email.com' };
+        server.respondWith('GET', /\/api\/v1\/user\//, [
+          200,
+          { 'Content-Type': 'application/json' },
+          JSON.stringify(entity),
+        ]);
+        await element._fetchUserParticipants(['user:test@email.com', 'user:a b%c']);
+        const urls = server.requests
+          .map((req) => req.url.split('?')[0])
+          .filter((u) => u.includes('/api/v1/user/') && !u.endsWith('/Administrator'));
+        // WEBUI-2467: the client encodes the path once; pre-encoding sent test%2540email.com and 404ed.
+        expect(urls).to.deep.equal(['/api/v1/user/test@email.com', '/api/v1/user/a%20b%25c']);
+        expect(element._resolvedUserParticipants[0]).to.deep.equal(entity);
+      } finally {
+        server.restore();
+      }
     });
 
     test('should fall back to the raw actor string on 404 without warning', async () => {
