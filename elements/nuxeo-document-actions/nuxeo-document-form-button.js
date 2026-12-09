@@ -125,13 +125,16 @@ Polymer({
     return this.root.getElementById(`${this.layout}-button`);
   },
 
-  connectedCallback() {
+  // Use the legacy `attached`/`detached` hooks: a `connectedCallback`/`disconnectedCallback` declared in a
+  // `Polymer({})` object replaces Polymer's own implementation, so the behaviors' `attached()`/`detached()`
+  // (e.g. I18nBehavior's locale listener) would never run for this element.
+  attached() {
     this.addEventListener('iron-overlay-opened', this._formLayoutOpened);
     this._boundDialogKeydown = this._handleDialogKeydown.bind(this);
     document.addEventListener('keydown', this._boundDialogKeydown, true);
   },
 
-  disconnectedCallback() {
+  detached() {
     this.removeEventListener('iron-overlay-opened', this._formLayoutOpened);
     document.removeEventListener('keydown', this._boundDialogKeydown, true);
   },
