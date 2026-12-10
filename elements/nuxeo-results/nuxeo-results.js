@@ -37,6 +37,7 @@ import { Debouncer } from '@polymer/polymer/lib/utils/debounce.js';
 import { afterNextRender } from '@polymer/polymer/lib/utils/render-status.js';
 import '@nuxeo/nuxeo-elements/nuxeo-resource.js';
 import { NuxeoScrollRestoreBehavior } from '../behaviors/nuxeo-scroll-restore-behavior.js';
+import { getUsername } from '../user-utils.js';
 
 const hasSelectAllEnabled = config.get('selection.selectAllEnabled', false);
 
@@ -841,10 +842,9 @@ Polymer({
   },
 
   _updateStorage() {
-    const userId =
-      (this.$.nxcon.user && this.$.nxcon.user.id) ||
-      (this.$.nxcon.user && this.$.nxcon.user.uid) ||
-      (this.$.nxcon.user != null ? this.$.nxcon.user.username : undefined);
+    const { user } = this.$.nxcon;
+    // Keyed on the username (WEBUI-2483): the user's `id` is a generated UID when the user external id is enabled.
+    const userId = user && (getUsername(user) || user.uid || user.username);
     if (userId && this.name) {
       this._localStorageName = `${userId}-nuxeo-results-${this.name}`;
     }

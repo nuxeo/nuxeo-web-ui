@@ -15,7 +15,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 */
-import { fixture, html, login } from '@nuxeo/testing-helpers';
+import { fixture, flush, html, login } from '@nuxeo/testing-helpers';
 import '../elements/nuxeo-document-storage/nuxeo-document-storage.js';
 
 suite('nuxeo-document-storage', () => {
@@ -173,6 +173,54 @@ suite('nuxeo-document-storage', () => {
       element.documents = null;
       expect(() => element.get(doc('1'))).to.not.throw();
       expect(element.get(doc('1'))).to.be.null;
+    });
+  });
+
+  // WEBUI-2483: with the user external id enabled (NXP-33313), a user's `id` is a generated UID.
+  suite('storage name', () => {
+    const UID = '01a230da-1637-759d-a8ae-685d80d3efb0';
+    const USERNAME = 'webui2483-storage-user';
+    let storageName;
+
+    const connectAs = async (user) => {
+      const NuxeoConnection = customElements.get('nuxeo-connection');
+      const connect = sinon.stub(NuxeoConnection.prototype, 'connect').resolves(user);
+      try {
+        const el = await fixture(html`<nuxeo-document-storage name="test-storage"></nuxeo-document-storage>`);
+        await flush();
+        storageName = el._storageName;
+        return el;
+      } finally {
+        connect.restore();
+      }
+    };
+
+    const expectedName = (el) => {
+      const { repositoryName } = el.$.nxcon;
+      return [USERNAME, ...(repositoryName ? [repositoryName] : []), 'test-storage'].join('-');
+    };
+
+    teardown(() => {
+      if (storageName) {
+        localStorage.removeItem(storageName);
+        storageName = null;
+      }
+    });
+
+    test('should be keyed on the username when the user id is a generated UID', async () => {
+      const el = await connectAs({
+        'entity-type': 'user',
+        id: UID,
+        name: USERNAME,
+        properties: { username: USERNAME },
+      });
+      expect(el._storageName).to.equal(expectedName(el));
+      expect(el._storageName).to.not.contain(UID);
+    });
+
+    test('should be keyed on the id when it is the username', async () => {
+      const el = await connectAs({ 'entity-type': 'user', id: USERNAME, properties: { username: USERNAME } });
+      expect(el._storageName).to.equal(expectedName(el));
     });
   });
 
