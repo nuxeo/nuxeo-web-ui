@@ -47,10 +47,9 @@ suite('nuxeo-announcement-management', () => {
 
   suite('refresh', () => {
     test('loads the existing announcement into the form', async () => {
-      sinon.stub(element.$.announcement, 'get').resolves({
-        id: 'announcement',
-        properties: { enabled: true, message: 'Maintenance', linkUrl: 'https://x.test', linkLabel: 'Info' },
-      });
+      sinon
+        .stub(element.$.announcement, 'get')
+        .resolves(listing({ enabled: true, message: 'Maintenance', linkUrl: 'https://x.test', linkLabel: 'Info' }));
       await element.refresh();
       expect(element._exists).to.be.true;
       expect(element._entry).to.deep.equal({
