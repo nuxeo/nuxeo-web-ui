@@ -33,12 +33,7 @@ const puppeteer = require('puppeteer');
 const rollupIstanbul = require('rollup-plugin-istanbul');
 const istanbulPlugin = fromRollup(rollupIstanbul);
 
-const chromeArgs = [
-  '--disable-gpu',
-  '--no-sandbox',
-  '--disable-dev-shm-usage',
-  '--disable-setuid-sandbox',
-];
+const chromeArgs = ['--disable-gpu', '--no-sandbox', '--disable-dev-shm-usage', '--disable-setuid-sandbox'];
 
 const verbose = process.env.WTR_VERBOSE === '1';
 
@@ -59,6 +54,11 @@ function noCoverageSummaryReporter() {
   };
 }
 
+const AWS_SDK_MOCKS = {
+  '@aws-sdk/client-s3': '/test/mocks/aws-client-s3.js',
+  '@aws-sdk/lib-storage': '/test/mocks/aws-lib-storage.js',
+};
+
 /** App sources included in coverage reports (mirrors former karma coverage globs). */
 const appSources = [
   'elements/**/*.js',
@@ -77,6 +77,15 @@ const appSources = [
 export default {
   files: ['test/load-all-tests.js'],
   plugins: [
+    // The AWS SDK packages used by the S3 addon cannot be loaded by the dev server in the browser
+    // (`@aws-sdk/lib-storage` imports Node's `stream`). Only that addon uses them, so its tests run
+    // against light stand-ins; see test/mocks.
+    {
+      name: 'mock-aws-sdk',
+      resolveImport({ source }) {
+        return AWS_SDK_MOCKS[source];
+      },
+    },
     // WEBUI-2314: lets a test drive the viewport, so responsive height caps can be asserted
     // at the breakpoints they are written for rather than only at whatever size the runner uses.
     setViewportPlugin(),
