@@ -18,7 +18,14 @@ limitations under the License.
 import { fixture, flush, html } from '@nuxeo/testing-helpers';
 import { PageProviderDisplayBehavior } from '@nuxeo/nuxeo-ui-elements/nuxeo-page-provider-display-behavior.js';
 import '../elements/nuxeo-drive-download-button.js';
-import { setupI18n, stubToast, addShowErrorSuite, addToggleInstallSuite } from './nuxeo-drive-test-helpers.test.js';
+import {
+  setupI18n,
+  stubToast,
+  addShowErrorSuite,
+  addToggleInstallSuite,
+  useInstallDialogFlag,
+  recordDriveLaunches,
+} from './nuxeo-drive-test-helpers.test.js';
 
 // Setup i18n keys used by the component
 setupI18n({
@@ -396,6 +403,32 @@ suite('nuxeo-drive-download-button', () => {
       element._download();
       expect(toastStub.open).to.have.been.calledOnce;
       expect(toastStub.text).to.equal('generic error');
+    });
+
+    suite('install dialog (org.nuxeo.web.ui.drive.showInstallDialog.enabled)', () => {
+      const setInstallDialogFlag = useInstallDialogFlag();
+
+      test('launches Drive and opens the install dialog by default', () => {
+        element.documents = [{ uid: 'doc-uid-1' }];
+        const launched = recordDriveLaunches();
+        const dialogToggleStub = sinon.stub(element.$.dialog, 'toggle');
+        element._download();
+        expect(launched).to.have.lengthOf(1);
+        expect(launched[0]).to.match(/^nxdrive:\/\/direct-download\//);
+        expect(dialogToggleStub).to.have.been.calledOnce;
+      });
+
+      test('launches Drive without opening the install dialog when the flag is false', () => {
+        setInstallDialogFlag('false');
+        element.documents = [{ uid: 'doc-uid-1' }];
+        const launched = recordDriveLaunches();
+        const dialogToggleStub = sinon.stub(element.$.dialog, 'toggle');
+        element._download();
+        expect(launched).to.have.lengthOf(1);
+        expect(launched[0]).to.match(/^nxdrive:\/\/direct-download\//);
+        expect(dialogToggleStub).to.not.have.been.called;
+        expect(toastStub.open).to.not.have.been.called;
+      });
     });
   });
 });
