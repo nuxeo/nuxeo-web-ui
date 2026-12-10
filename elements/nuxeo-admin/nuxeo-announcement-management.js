@@ -37,6 +37,7 @@ import {
   ANNOUNCEMENT_ENTRY_PATH,
   ANNOUNCEMENT_MAX_LENGTH,
   ANNOUNCEMENT_UPDATED_EVENT,
+  findAnnouncementEntry,
   sanitizeAnnouncementLink,
 } from '../nuxeo-app/nuxeo-announcement.js';
 
@@ -290,7 +291,9 @@ class AnnouncementManagement extends mixinBehaviors([I18nBehavior, NotifyBehavio
       return Promise.resolve();
     }
     const requestId = ++this._requestId;
-    this.$.announcement.path = ANNOUNCEMENT_ENTRY_PATH;
+    // Read the listing rather than the entry by id: an unsaved announcement then answers 200 with no
+    // entries instead of a 404, which the server logs as a WARN with a full stack trace on each visit.
+    this.$.announcement.path = ANNOUNCEMENT_DIRECTORY_PATH;
     this._loadFailed = false;
     this._loading = true;
     return this.$.announcement.get().then(
@@ -298,7 +301,14 @@ class AnnouncementManagement extends mixinBehaviors([I18nBehavior, NotifyBehavio
         if (requestId !== this._requestId) {
           return;
         }
-        const properties = (response && response.properties) || {};
+        const entry = findAnnouncementEntry(response);
+        if (!entry) {
+          // Confirmed absent, so the empty form is the create case.
+          this._resetEntry();
+          this._loading = false;
+          return;
+        }
+        const properties = entry.properties || {};
         this._exists = true;
         this._entry = {
           enabled: !!properties.enabled,
