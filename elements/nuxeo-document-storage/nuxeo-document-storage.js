@@ -22,6 +22,7 @@ import '@nuxeo/nuxeo-elements/nuxeo-connection.js';
 
 import { Polymer } from '@polymer/polymer/lib/legacy/polymer-fn.js';
 import { html } from '@polymer/polymer/lib/utils/html-tag.js';
+import { getUsername } from '../user-utils.js';
 
 /**
 `nuxeo-document-storage`
@@ -141,9 +142,10 @@ Polymer({
   },
 
   ready() {
-    this.$.nxcon.connect().then(({ id }) => {
+    this.$.nxcon.connect().then((user) => {
       const { repositoryName } = this.$.nxcon;
-      this._set_storageName([id, ...(repositoryName ? [repositoryName] : []), this.name].join('-'));
+      // Keyed on the username (WEBUI-2483): the user's `id` is a generated UID when the user external id is enabled.
+      this._set_storageName([getUsername(user), ...(repositoryName ? [repositoryName] : []), this.name].join('-'));
     });
   },
 

@@ -32,6 +32,7 @@ import '../nuxeo-restore-version-button/nuxeo-restore-version-button.js';
 import '../nuxeo-workflow-graph/nuxeo-workflow-graph.js';
 import { Polymer } from '@polymer/polymer/lib/legacy/polymer-fn.js';
 import { html } from '@polymer/polymer/lib/utils/html-tag.js';
+import { getUsername } from '../user-utils.js';
 
 // Principals the platform creates internally and never stores in the user directory.
 // Resolving one via /user/<name> always 404s and makes the server log a WARN for every
@@ -316,8 +317,13 @@ Polymer({
     });
   },
 
-  _isCurrentUser(userId) {
-    return this.currentUser && this.currentUser.id === userId;
+  /**
+   * Checks if `user` (a username, which is how a workflow stores its initiator, or a user entity) is the current user.
+   * Users are compared by username (WEBUI-2483): the current user's `id` is a generated UID when the user external id
+   * is enabled.
+   */
+  _isCurrentUser(user) {
+    return Boolean(this.currentUser && user) && getUsername(this.currentUser) === getUsername(user);
   },
 
   _labelForInitiatedWf(workflow) {
