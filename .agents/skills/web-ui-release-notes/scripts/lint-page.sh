@@ -36,6 +36,8 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+[ -z "$PREV" ] || [ -n "$INDEX" ] || { echo "error: --prev only applies with --index." >&2; exit 2; }
+
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/rnlint.XXXXXX") || exit 3
 trap 'rm -rf "$TMP"' EXIT INT TERM
 
@@ -102,7 +104,9 @@ check_page() {
   # One branch holds every LTS line now, so the folder IS the line. A 2025.N.0 page under
   # lts-2023/ publishes in the wrong product version without any other symptom.
   p="$(cd "$(dirname "$f")" && pwd -P)/index.md"
-  re="/(lts-[0-9]{4})/([^/]+/[^/]+)/web-ui-release-notes-$slug/index\.md\$"
+  # (.+), not two fixed segments: a page one folder too shallow or too deep must FAIL on the
+  # package, not slip past as "no LTS folder in the path".
+  re="/(lts-[0-9]{4})/(.+)/web-ui-release-notes-$slug/index\.md\$"
   if [[ $p =~ $re ]]; then
     got_lts=${BASH_REMATCH[1]}; got_pkg=${BASH_REMATCH[2]}
     if [ "$got_lts" = lts-2027 ]; then
@@ -114,8 +118,10 @@ check_page() {
     else
       OK "in $LTS/web-ui/web-ui/"
     fi
+  elif [[ $p =~ /lts-[0-9]{4}/ ]]; then
+    FAIL "the page must sit directly in <lts>/web-ui/web-ui/, as web-ui-release-notes-$slug/index.md"
   else
-    WARN "no lts-YYYY/<package>/ folder in the path, so the LTS folder is unchecked — lint the page in place inside the docs clone"
+    WARN "no lts-YYYY/ folder in the path, so the LTS folder is unchecked — lint the page in place inside the docs clone"
   fi
 
   # --- front matter ---------------------------------------------------------------
@@ -246,6 +252,11 @@ check_page() {
   hits "legacy Era-2 layout — put the prose in a four-space nested bullet instead" "" \
     awk '/^- \*\*\*/{t=NR; next} t&&NR==t+1&&/^[A-Za-z]/{print NR": "$0} {t=0}' "$f"
 
+  # The migration turned that legacy layout into prose on the title line itself
+  # ('- ***Title:*** Prose…', 2025.9.0-2025.14.0). Recognise it in a neighbour; never write it.
+  hits "prose on the item-title line — put it in a four-space nested bullet instead" "" \
+    grep -nE '^- \*\*\*[^*]+\*\*\*:?[[:space:]]+[^[:space:]]' "$f"
+
   # one layout only
   local a b h3 h4
   a=$(awk '/^\*\*[A-Z].*\*\*$/{want=1; next}
@@ -267,7 +278,8 @@ check_page() {
   grep -qE '^# [^#]' "$f" && FAIL "a top-level '#' heading in the body (the H2 is the page heading)" || true
 
   # --- leaks ----------------------------------------------------------------------
-  awk -v h="${headl:-$fmend}" -v b="$brl" 'NR>h&&NR<b' "$f" > "$TMP/body"
+  # Lines outside the body are blanked rather than dropped, so a hit's line number is the file's.
+  awk -v h="${headl:-$fmend}" -v b="$brl" '{ if (NR>h && NR<b) print; else print "" }' "$f" > "$TMP/body"
   hits "Jira key in customer prose" "no Jira keys in prose" \
     grep -noiE '(WEBUI|ELEMENTS|NXDOC|NXENG|NXP)-[0-9]+' "$TMP/body"
   hits "scanner name in customer prose — security work is one sentence, never named" "no scanner names" \
@@ -289,7 +301,7 @@ check_index() { # <page> — the index of the page's own LTS line; PREV may over
   local ix=$INDEX page=$1 slug inlts inline inver inpfx fmend want_o other n rr pr hl h stray heading in_o
   local prevslug="" prevver prev_o prevdir firsthref tro trc tdn
   slug=$(slug_of "$page"); parse_slug "$slug" || return
-  inlts=$LTS; inline=$LINE; inver=$VER; inpfx=$PFX
+  inlts=$LTS; inline=$LINE; inver=$VER; inpfx=$PFX; local inseg=$SEG
   echo "== $ix (the $inline index page)"
   [ -f "$ix" ] || { FAIL "index page does not exist: $ix"; return; }
   [ "$(basename "$ix")" = index.md ] && [ "$(basename "$(dirname "$ix")")" = web-ui-release-notes ] \
@@ -375,6 +387,25 @@ check_index() { # <page> — the index of the page's own LTS line; PREV may over
     FAIL "no HTML <table> with <tbody> … </tbody> under 'Previous Release Notes'"
     echo; return
   fi
+  # Only the pre-staged comment and the table belong under the heading. Checking the rows and
+  # the comments said nothing about a line outside both — such as the migration's Markdown row,
+  # uncommented above the table — which renders on the index and was checked by nothing.
+  local outside
+  outside=$(awk -v p="$pr" 'c{ if (index($0,"-->")) c=0; next }
+      /<!--/{ if (!index($0,"-->")) c=1; next }
+      /^<table([ >]|$)/{ t=1 } t{ if ($0=="</table>") t=0; next }
+      NF{ print "line "(NR+p)": "$0 }' "$TMP/prev")
+  if [ -n "$outside" ]; then
+    FAIL "content under 'Previous Release Notes' outside the pre-staged comment and the table — it renders, and nothing checks it"
+    printf '%s\n' "$outside" | head -5 | sed 's/^/        /'
+  fi
+  awk 'c{ if (index($0,"-->")) c=0; print ""; next }
+       /<!--/{ if (!index($0,"-->")) c=1; print ""; next } {print}' "$ix" > "$TMP/ixnocomment"
+  hits "a Markdown table row in the index — tables are HTML (Confluence: Updating Existing Documentation)" "" \
+    grep -nE '^[[:space:]]*\|.*\|[[:space:]]*$' "$TMP/ixnocomment"
+  hits "an old-site link in the index — cross-reference with ${DOCS_URL}<origin id>" "" \
+    grep -nE 'doc\.nuxeo\.com|\]\(/nxdoc/' "$TMP/ixnocomment"
+
   # the rows, with comments stripped
   awk '/^<tbody>$/{f=1; next} /^<\/tbody>$/{f=0} f' "$TMP/prev" \
     | awk 'c{ if (index($0,"-->")) c=0; next } /<!--/{ if (!index($0,"-->")) c=1; next } {print}' > "$TMP/rows"
@@ -407,6 +438,9 @@ check_index() { # <page> — the index of the page's own LTS line; PREV may over
       FAIL "--prev '$prevslug' is not an $inline slug"; echo; return
     fi
     prevver=$VER
+    if [ "$SEG" -ge "$inseg" ]; then
+      FAIL "--prev $prevver is not older than $inver"; echo; return
+    fi
     prev_o="${PFX}web-ui-release-notes-${prevslug}_index"
     prevdir="$(dirname "$(dirname "$page")")/web-ui-release-notes-$prevslug"
     if [ -f "$prevdir/index.md" ]; then

@@ -8,8 +8,11 @@ approves them. A careless PR here is visible to customers and lands in other tea
 
 The documentation moved from `nuxeo/doc.nuxeo.com-content` (published on doc.nuxeo.com) to
 `nuxeo/nuxeo-documentation` (published on docs.hyland.com, a Fluid Topics portal). The new repo
-was created on 2026-11-19 by converting the old one. Page **bodies came across byte for byte**;
-everything around them changed:
+was created on 2026-11-19 by converting the old one. Page **content** came across intact, but
+not byte for byte: the conversion normalised whitespace and indentation, added blank lines to
+some pages, and joined the prose of 2025.9.0–2025.14.0 onto its item-title lines. Compare a
+migrated page with its old version ignoring blank lines (`diff -B`); never expect identity.
+Everything around the bodies changed:
 
 | | `doc.nuxeo.com-content` (old) | `nuxeo-documentation` (now) |
 |---|---|---|
@@ -35,7 +38,7 @@ every page, and it is the source for porting a page the migration missed (below)
 | Fact | Value |
 |---|---|
 | Repo | `nuxeo/nuxeo-documentation` — **public** |
-| Branch | `main`, and only `main`. Nobody pushes to it; every change is a PR |
+| Branch | `main`, the only long-lived branch. Nobody pushes to it; every change is a PR from a short-lived branch |
 | Size | ~500 MB in full; ~110 MB as a sparse checkout of the two Web UI packages |
 | Our slice | `lts-2025/web-ui/web-ui/web-ui-release-notes*/` and `lts-2023/web-ui/web-ui/web-ui-release-notes*/` |
 | Package | `<lts>/web-ui/web-ui` — one folder, one `toc.yml`, one Fluid Topics publication |
@@ -81,6 +84,12 @@ ever uses a different form from this table, the neighbour wins: copy it, and fix
 | 2 | Creating a page creates a folder and a `.md` file, which is a **structural** change, so the PR also needs an approval from a member of `developers`. Ask a Web UI teammate for the technical review. |
 | 4 | **A developer cannot change the front matter of an existing `.md` file.** The check compares the block between the `---` fences against the base branch tip. Both index pages are existing files, so their front matter is frozen to you. |
 | 5 | **A developer cannot modify `toc.yml` or `originids.json`.** The check fails the PR outright, whatever the approvals, and it goes by the PR author, so it still fails if an editor pushes that commit to your branch. The Documentation team adds the entries in their own PR; you hand them the exact lines. |
+
+The `main-governance` ruleset adds three things the workflow does not show: a **code-owner
+review is required**, **any push dismisses the approvals already given**
+(`dismiss_stale_reviews_on_push`), and **the last push must be approved by someone other than
+its author** (`require_last_push_approval`). So every push after a review costs a fresh round of
+approvals: batch the fixes for one review round into one push (`SKILL.md` Step 12).
 
 The PR author must be in one of the three teams, or the check fails at once. Confirm with
 `gh api orgs/nuxeo/teams/developers/memberships/<login>` (expect `"state": "active"`).
@@ -179,12 +188,14 @@ incident notes in two places is how a register stops being trusted; see `SKILL.m
 | Tables are HTML (Confluence: *Updating Existing Documentation*) | Index rows are `<tr><td>…</td></tr>`; escape `&` as `&amp;`; no Markdown inside a cell |
 | The front matter of an existing file is frozen for developers (rule 4) | Change the index **body** only; restore any front-matter drift from `origin/main` |
 | `toc.yml` and `originids.json` belong to the Documentation team (rule 5) | Put the lines `check-docs-pr.sh` prints into the PR body; never commit them |
-| The migrated pages carry `<!-- source: … -->` and a double blank line under the Tip | Conversion artefacts: a page you create carries neither |
+| The migrated pages carry `<!-- source: … -->` and a double blank line under the Tip, and some got extra blank lines or re-joined prose | Conversion artefacts: a page you create carries none of them, and a ported page takes the old repo's body |
 | `## What’s New …` uses a **curly** apostrophe; the Tip's `what's` a straight one | Copy both lines, do not retype them |
 | The migration dropped the pages that were hidden | Check the outgoing page exists; port it if not |
 | CODEOWNERS `*` requests both documentation teams on every PR | A rehearsal never opens a PR here — write the PR body to a file instead |
 | The old repo still accepts PRs | Never raise Web UI release notes there |
 | The governance check compares front matter against the base **tip** | If `main` changed an index's front matter after you branched, rebase before pushing |
-| A bucket query returns ~160 KB and overflows the tool result | Request only the needed fields and read the spilled file with `jq` (`SKILL.md` Step 2) |
+| A bucket query returns ~90–160 KB and overflows the tool result | Request only the needed fields and read the spilled file with `jq` (`SKILL.md` Step 2) |
+| The Atlassian MCP returns custom fields **by name** under `fields.customFields` | Read the summary as `.fields.customFields["Release Notes Summary"].value` — the `customfield_13954` key is absent, and a recipe reading it reports every summary as empty |
+| Any push dismisses the PR's approvals (`main-governance` ruleset) | One push per review round, with every fix in it |
 | The ledger quotes page bullets, so a review fix round silently makes the quotations stale | After every fix round, re-check each quoted bullet against the **committed** page before resubmitting. Truncate long quotations with `…` and compare on the prefix |
 | Formatting is reviewed strictly on the real PRs | Run `lint-page.sh`, `check-docs-pr.sh` and the review gate before pushing, not after |

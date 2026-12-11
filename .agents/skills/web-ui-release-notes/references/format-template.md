@@ -1,8 +1,8 @@
 # Page format — exact skeleton
 
 Everything here is taken from the pages in `nuxeo/nuxeo-documentation` as the November 2026
-migration left them: the old bodies byte for byte, with the old site's wrappers converted. The
-site is Fluid Topics. There is **no templating**, so nothing is transcluded any more: each index
+migration left them: the old content, with the old site's wrappers converted and some whitespace
+normalised (`doc-repo.md`, *The move*). The site is Fluid Topics. There is **no templating**, so nothing is transcluded any more: each index
 page carries its own copy of the latest release.
 
 ## Where the files live
@@ -73,7 +73,7 @@ page carries its own copy of the latest release.
 
 Bold category label, then one bullet per change whose title is wrapped in `***…***` and whose
 prose sits in a nested bullet indented **four spaces**. This is the majority of published pages
-(2025.18.0 and earlier, and the 2025.21.0 / 2025.23.0 hotfixes).
+(2025.15.0 to 2025.18.0, and the 2025.21.0 / 2025.23.0 hotfixes).
 
 ```markdown
 **User Experience Improvements**
@@ -95,16 +95,17 @@ anything a customer might need to recognise by name.
 
 ### Legacy variant — recognise it, do not write it
 
-2025.9.0 through 2025.14.0 put the prose on the line *after* the bullet with **no indentation**
-instead of in a nested bullet:
+On the old site, 2025.9.0 through 2025.14.0 put the prose on the line *after* the bullet with
+**no indentation** instead of in a nested bullet, and the migration then joined it onto the title
+line (`- ***Prototype Pollution Fix:*** Addressed risks …`). The old form:
 
 ```markdown
 - ***Prototype Pollution Fix:***
 Addressed risks in deep-merge logic by blocking unsafe keys …
 ```
 
-Six consecutive releases shipped this way, so you will meet it whenever you read a page from that
-era. It renders acceptably but is fragile — one stray blank line breaks the list item. **Use the
+Six consecutive releases shipped this way, so you will meet one form or the other whenever you
+read a page from that era, and `lint-page.sh` rejects both in a page you write. It renders acceptably but is fragile — one stray blank line breaks the list item. **Use the
 four-space nested form above for anything new.** If you are editing an existing legacy page, keep
 its own style rather than half-converting it.
 
@@ -240,11 +241,13 @@ and convert it:
 | `{{{multiexcerpt 'matching-notes' page='web-ui-release-notes'}}}` | the `!!! Tip` block for that LTS line |
 | `{{! multiexcerpt name='web-ui-updates'}}` and `{{! /multiexcerpt}}` | removed |
 | `<br/>` | `<br>` |
-| everything from `## What’s New …` to `<br/>` | unchanged, byte for byte |
+| everything from `## What’s New …` to `<br/>` | unchanged, byte for byte from the **old repo** |
 
-It was already reviewed and published once, so do not edit the prose. Its body should match the
-copy the index still holds under "Recently Released Changes": compare the two before you replace
-that copy, and if they differ, ask rather than choose. Then lint it like a new page.
+It was already reviewed and published once, so do not edit the prose. Take the body from the old
+repo, not from the index: the migration inserted blank lines into the index's copy, which the
+linter would reject as double blank lines. Before you replace that copy, compare it with the old
+body **ignoring blank lines** (`diff -B`). If they still differ, ask rather than choose. Then lint
+the ported pair like a new one.
 
 ## Navigation and origin ids — the Documentation team's part
 
@@ -253,14 +256,14 @@ A new page is invisible in the navigation until `toc.yml` lists it, and is not t
 the Documentation team the exact entries, and `check-docs-pr.sh` prints them:
 
 - `<lts>/web-ui/web-ui/toc.yml` — the new pages as the **first** children of
-  `web-ui-release-notes/index.md`, newest first:
+  `web-ui-release-notes/index.md`, newest first. As the file holds it, at its own indentation:
 
-  ```yaml
-        - filepath: "web-ui-release-notes/index.md"
-          children:
-            - filepath: "web-ui-release-notes-2025-24-0/index.md"
-            - filepath: "web-ui-release-notes-2025-23-0/index.md"
-  ```
+```yaml
+      - filepath: "web-ui-release-notes/index.md"
+        children:
+          - filepath: "web-ui-release-notes-2025-24-0/index.md"
+          - filepath: "web-ui-release-notes-2025-23-0/index.md"
+```
 
 - `<lts>/originids.json` — one document per new page: its path relative to the version folder
   (`web-ui/web-ui/web-ui-release-notes-2025-24-0/index.md`) and its origin id.

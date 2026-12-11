@@ -143,13 +143,13 @@ D="$WORK/junk"; page "$D" banana
 assert "non-version slug"                       fails --because "neither a 2025-N-0" "$(pg "$D" banana)"
 D="$WORK/oldlayout"; mkdir -p "$D"; cp "$P25" "$D/web-ui-release-notes-2025-24-0.md"
 assert "old-repo file layout (<slug>.md)"       fails --because "old doc.nuxeo.com-content layout" "$D/web-ui-release-notes-2025-24-0.md"
-for to in lts-2023/web-ui/web-ui lts-2027/web-ui/web-ui lts-2025/server/server; do
+for to in lts-2023/web-ui/web-ui lts-2027/web-ui/web-ui lts-2025/server/server lts-2025/web-ui lts-2025/web-ui/web-ui/web-ui; do
   D="$WORK/move$(printf '%s' "$to" | tr -cd 'a-z0-9')"; page "$D" 2025-24-0
   mkdir -p "$D/$to" && mv "$D/lts-2025/web-ui/web-ui/web-ui-release-notes-2025-24-0" "$D/$to/"
   case "$to" in
     lts-2023*) why="belongs under lts-2025/, found under lts-2023/" ;;
     lts-2027*) why="not lts-2027/" ;;
-    *)         why="the web-ui/web-ui package" ;;
+    *)         why="web-ui/web-ui" ;;
   esac
   assert "2025.24.0 page under $to/"            fails --because "$why" "$D/$to/web-ui-release-notes-2025-24-0/index.md"
 done
@@ -200,6 +200,10 @@ assert "a double blank line"                    fails --because "double blank li
 D="$WORK/src"; page "$D" 2025-24-0; awkin "$(pg "$D" 2025-24-0)" '{print} NR==4{print "<!-- source: nxdoc\\web-ui-release-notes-2025-24-0\\index.html -->"}'
 assert "the migration's source comment is only a warning" clean "$(pg "$D" 2025-24-0)"
 
+D="$WORK/joined"; page "$D" 2025-24-0
+awkin "$(pg "$D" 2025-24-0)" '/^    - Users can now import/{next} {sub(/^- \*\*\*Improved Document Import:\*\*\*$/, "- ***Improved Document Import:*** Users can now import documents.")} {print}'
+assert "prose joined onto the item-title line"  fails --because "prose on the item-title line" "$(pg "$D" 2025-24-0)"
+
 echo
 echo "== old-site constructs (each renders wrong in Fluid Topics)"
 D="$WORK/hbs"; page "$D" 2025-24-0; awkin "$(pg "$D" 2025-24-0)" "{print} /^- \\*\\*\\*Improved/{print \"    - {{{multiexcerpt 'matching-notes' page='web-ui-release-notes'}}}\"}"
@@ -213,11 +217,18 @@ assert "an old-site /nxdoc/ link"               fails --because "an old-site lin
 
 echo
 echo "== leaks into customer prose"
-for probe in "--nuxeo-primary-color" "nuxeo-data-table" "#3384" "WEBUI-1234" "CVE-2026-12345" "Veracode"; do
+for spec in "--nuxeo-primary-color|CSS custom property" "nuxeo-data-table|element name" "#3384|PR number" \
+            "WEBUI-1234|Jira key" "CVE-2026-12345|CVE id" "Veracode|scanner name"; do
+  probe=${spec%%|*}; why=${spec#*|}
   D="$WORK/leak$(printf '%s' "$probe" | tr -cd 'A-Za-z0-9')"; page "$D" 2025-24-0
   awkin "$(pg "$D" 2025-24-0)" "{print} /^- \\*\\*\\*Improved Document Import:\\*\\*\\*\$/{print \"    - Now honours $probe.\"}"
-  assert "leaked '$probe'"                      fails "$(pg "$D" 2025-24-0)"
+  assert "leaked '$probe'"                      fails --because "$why" "$(pg "$D" 2025-24-0)"
 done
+# Hits must name FILE line numbers, not lines counted from the heading.
+D="$WORK/leakline"; page "$D" 2025-24-0
+awkin "$(pg "$D" 2025-24-0)" '{print} /^- \*\*\*Improved Document Import:\*\*\*$/{print "    - Fixed WEBUI-1234."}'
+want=$(grep -n 'WEBUI-1234' "$(pg "$D" 2025-24-0)" | cut -d: -f1)
+assert "a leak is reported at its file line ($want)" fails --because "        $want:WEBUI-1234" "$(pg "$D" 2025-24-0)"
 # 'Nuxeo Web UI' is the product name in ordinary prose and must NOT trip the element-name check.
 D="$WORK/leakok"; page "$D" 2025-24-0
 awkin "$(pg "$D" 2025-24-0)" '{print} /^- \*\*\*Improved Document Import:\*\*\*$/{print "    - Nuxeo Web UI now keeps the dialog open."}'
@@ -278,6 +289,17 @@ ixcase hbslink 2025-24-0 2025-23-0; edit "$IXF" "s|href=\"https://docs.hyland.co
 assert "a {{page}} link in the table"           fails --because "Handlebars syntax in the index" --index "$IXF" "$NEW"
 ixcase cells 2025-24-0 2025-23-0; awkin "$IXF" '$0=="<td>Search &amp; Export Improvements</td>"{next} {print}'
 assert "a row with one cell"                    fails --because "unbalanced" --index "$IXF" "$NEW"
+# Nothing may sit under Previous Release Notes outside the comment and the table — such as the
+# migration's Markdown row, uncommented, or a stray line after the table.
+ixcase strayrow 2025-24-0 2025-23-0; awkin "$IXF" '/^<table/{print "| [Web UI 2025.23.0](/nxdoc/web-ui-release-notes-2025-23-0/) |Platform Reliability and Security|"; print ""} {print}'
+assert "an uncommented Markdown row above the table" fails --because "outside the pre-staged comment and the table" --index "$IXF" "$NEW"
+assert "  ... and its Markdown row and /nxdoc/ link are named" fails --because "an old-site link in the index" --index "$IXF" "$NEW"
+ixcase strayafter 2025-24-0 2025-23-0; printf '\nStray paragraph after the table.\n' >> "$IXF"
+assert "a stray line after the table"           fails --because "outside the pre-staged comment and the table" --index "$IXF" "$NEW"
+ixcase prevnewer 2025-24-0 2025-23-0
+assert "--prev newer than the page"             fails --because "is not older than" --index "$IXF" --prev 2025-25-0 "$NEW"
+out=$("$LINT" --prev 2025-23-0 "$NEW" 2>&1); rc=$?; got=clean; [ "$rc" -ne 0 ] && got=fails
+verdict "--prev without --index is refused"     fails "$got" "$rc" "$out" "only applies with --index"
 # --prev: a release number that genuinely never shipped. Strict N-1 must fail without it.
 D="$WORK/ixskip"; page "$D" 2025-24-0; page "$D" 2025-22-0; index "$D" 2025-24-0 2025-22-0
 assert "outgoing release skipped, no --prev"    fails --because "Migration gap" --index "$(ix "$D" lts-2025)" "$(pg "$D" 2025-24-0)"
@@ -318,6 +340,16 @@ prcase scope; printf 'Edited in passing.\n' >> "$R/lts-2025/server/server/x/inde
 assert_pr "a file outside the release-notes paths" fails "$R" --because "outside the release-notes paths"
 prcase del; git -C "$R" rm -rq lts-2025/web-ui/web-ui/web-ui-release-notes-2025-22-0; commit del
 assert_pr "a page deleted"                      fails "$R" --because "never deletes"
+prcase outgoing; edit "$(pg "$R" 2025-23-0)" 's/closing early/closing too early/'; commit outgoing
+assert_pr "the outgoing release page edited"    fails "$R" --because "a release page is never edited"
+prcase blankfm; awkin "$(ix "$R" lts-2025)" 'NR==4 && $0=="---"{print ""} {print}'; commit blankfm
+assert_pr "a blank line added inside the index front matter (rule 4)" fails "$R" --because "rule 4"
+prcase roottoc; printf 'toc: []\n' > "$R/toc.yml"; commit roottoc
+assert_pr "a root toc.yml (rule 5)"             fails "$R" --because "rule 5"
+out=$(cd "$R" && "$PRCHECK" 2>&1)
+if printf '%s' "$out" | grep -q "ok    rule 5"; then
+  printf '  FAIL  %s\n' "  ... and it does not also claim rule 5 is clean"; fail=$((fail + 1))
+else printf '  ok    %s\n' "  ... and it does not also claim rule 5 is clean"; pass=$((pass + 1)); fi
 prcase rename; git -C "$R" mv lts-2025/web-ui/web-ui/web-ui-release-notes-2025-22-0 lts-2025/web-ui/web-ui/web-ui-release-notes-2025-24-0; commit rename
 assert_pr "a page renamed"                      fails "$R" --because "never renames"
 prcase empty
