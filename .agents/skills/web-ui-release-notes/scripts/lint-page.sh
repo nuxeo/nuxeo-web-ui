@@ -1,24 +1,35 @@
 #!/usr/bin/env bash
-# lint-page.sh — mechanical checks on a pair of Web UI release-notes pages.
+# lint-page.sh — mechanical checks on a pair of Web UI release-notes pages in
+# nuxeo/nuxeo-documentation, the repo the documentation moved to in November 2026.
 #
-# Usage: scripts/lint-page.sh <lts-2025-page.md> <lts-2023-page.md>
-#        scripts/lint-page.sh <page.md>                 # single page, skips the twin check
-#        scripts/lint-page.sh --released <page.md> ...  # the OUTGOING page, flipped to false
-#        scripts/lint-page.sh --index <index.md> <page.md> ...   # also check the index page
+# Usage: scripts/lint-page.sh <lts-2025 page> <lts-2023 page>
+#        scripts/lint-page.sh <page>                       # single page, skips the twin check
+#        scripts/lint-page.sh --index <index.md> <page>    # also check that LTS line's index page
+#        scripts/lint-page.sh --index <index.md> --prev <slug> <page>
+#                                                          # the outgoing release is not N-1
+#
+# A page is <lts>/web-ui/web-ui/web-ui-release-notes-<slug>/index.md: the slug is the folder
+# name and the file is always index.md. Lint the pages in place inside the docs clone, so the
+# path is checked against the LTS folder too.
 #
 # Covers every mechanical item in the review rubric's "Structure and format fidelity"
-# dimension, plus the twins rule. It does NOT judge prose — accuracy, framing and language
-# are still the review skill's job.
+# dimension, the twins rule and the index update. It does NOT judge prose (accuracy, framing
+# and language stay with the review skill), and it does not know the repo's governance rules:
+# scripts/check-docs-pr.sh covers those.
 #
 # Exit 0 = clean. Exit 1 = at least one FAIL. bash 3.2 compatible.
 set -uo pipefail
 
-RELEASED=0; INDEX=""
+INDEX=""; PREV=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --released) RELEASED=1; shift ;;
-    --index)    [ "$#" -ge 2 ] || { echo "error: --index needs a file argument." >&2; exit 2; }
-                INDEX=$2; shift 2 ;;
+    --index) [ "$#" -ge 2 ] || { echo "error: --index needs a file argument." >&2; exit 2; }
+             INDEX=$2; shift 2 ;;
+    --prev)  [ "$#" -ge 2 ] || { echo "error: --prev needs a slug, e.g. 2025-22-0." >&2; exit 2; }
+             PREV=$2; shift 2 ;;
+    --released)
+      echo "error: --released is gone. nuxeo-documentation has no 'hidden' flag, and the outgoing page is not edited at all (format-template.md)." >&2
+      exit 2 ;;
     --) shift; break ;;
     -*) echo "unknown flag: $1" >&2; exit 2 ;;
     *) break ;;
@@ -40,158 +51,179 @@ hits() {
   elif [ -n "$ok_msg" ]; then OK "$ok_msg"; fi
 }
 
-fm() { # <file> <key> -> value from the frontmatter block
-  awk -v k="$2" 'NR==1&&$0=="---"{f=1;next} f&&$0=="---"{exit}
-                 f&&index($0,k": ")==1{sub("^"k": ",""); print; exit}' "$1"
-}
+DOCS_URL='https://docs.hyland.com/access?ft:originId='
+WHATS='## What’s New in Web UI for '
 
-# <frontmatter-file> -> the indented lines nested under 'review:', and nothing else.
-# Scoping the children to their parent is the point: validated against the whole frontmatter
-# they are satisfied by identical lines nested under any other key.
-review_block() { awk '/^review:$/{r=1;next} r&&/^[^[:space:]]/{exit} r' "$1"; }
+# parse_slug <slug> -> sets SEG VER LINE LTS PFX; returns 1 if it is not a release slug.
+# Exact shapes only: 2025-N-0 and 3-1-Z. [1-9][0-9]* not [0-9]+: slugs carry no zero padding,
+# and a padded segment would reach the arithmetic below as an octal literal.
+# PFX is the origin-id prefix: the ids were derived from the old site's URL paths, which put
+# the current LTS at nxdoc/<slug> and LTS 2023 at nxdoc/2023/<slug> (doc-repo.md).
+parse_slug() {
+  if [[ $1 =~ ^2025-([1-9][0-9]*)-0$ ]]; then
+    SEG=${BASH_REMATCH[1]}; VER="2025.$SEG.0"; LINE="LTS 2025"; LTS=lts-2025; PFX=nuxeo_nxdoc_
+  elif [[ $1 =~ ^3-1-([1-9][0-9]*)$ ]]; then
+    SEG=${BASH_REMATCH[1]}; VER="3.1.$SEG"; LINE="LTS 2023"; LTS=lts-2023; PFX=nuxeo_nxdoc_2023_
+  else
+    return 1
+  fi
+}
+# slug_of <page path> -> the slug from the folder name ('' when the folder is not a page's)
+slug_of() {
+  local d; d=$(basename "$(dirname "$1")")
+  case "$d" in web-ui-release-notes-*) printf '%s' "${d#web-ui-release-notes-}" ;; esac
+}
+# tip_line <pfx> -> the exact upgrade-notes pointer under '!!! Tip' (straight apostrophe)
+tip_line() {
+  printf '    **Release Notes:** This page mentions what'"'"'s new. Refer to the [upgrade notes](%s%sweb-ui-upgrade-notes_index) to transition to this version.' \
+    "$DOCS_URL" "$1"
+}
+# frontmatter <file> -> the lines between the fences (nothing if the file does not open with one)
+frontmatter() { awk 'NR==1{ if ($0 != "---") exit; f=1; next } f&&$0=="---"{exit} f' "$1"; }
+# after_heading <file> -> everything below the release heading: the customer-facing body, which
+# is also exactly what the index copies under "Recently Released Changes".
+after_heading() { awk -v h="$WHATS" 'f{print} !f&&index($0,h)==1{f=1}' "$1"; }
+bad_hrefs() { grep -oE 'href="[^"]*"' "$1" | grep -vE '^href="https://docs\.hyland\.com/access\?ft:originId=[A-Za-z0-9_.-]+"$'; }
+raw_amp()   { sed -E 's/&(amp|lt|gt|quot|apos|nbsp|#[0-9]+|#x[0-9A-Fa-f]+);//g' "$1" | grep -n '&'; }
 
 check_page() {
-  local f=$1 base ver slug seg line expect_line fmend
+  local f=$1 slug p re got_lts got_pkg fmend t o other k n tipl tip want_tip heading headl brl last stray
   echo "== $f"
   [ -f "$f" ] || { FAIL "file does not exist"; return; }
-
-  base=$(basename "$f" .md)
-  slug=${base#web-ui-release-notes-}
-  [ "$slug" != "$base" ] || { FAIL "filename must be web-ui-release-notes-<slug>.md"; return; }
-
-  # slug -> version, and which LTS line it belongs to
-  # Exact shapes only: 2025-N-0 and 3-1-Z. A prefix match would accept 2025-20-1.
-  # [1-9][0-9]* not [0-9]+: slugs carry no zero padding (format-template.md), and a padded
-  # segment would reach the arithmetic below as an octal literal.
-  if [[ $slug =~ ^2025-([1-9][0-9]*)-0$ ]]; then
-    seg=${BASH_REMATCH[1]}; ver="2025.$seg.0"; line="LTS 2025"
-  elif [[ $slug =~ ^3-1-([1-9][0-9]*)$ ]]; then
-    seg=${BASH_REMATCH[1]}; ver="3.1.$seg"; line="LTS 2023"
-  else
-    FAIL "slug '$slug' is neither a 2025-N-0 nor a 3-1-Z form (no zero padding)"; return
-  fi
-
-  # --- frontmatter -------------------------------------------------------------
-  [ "$(head -1 "$f")" = "---" ] || FAIL "file must open with the '---' frontmatter fence"
-  # Both fences, not just the opener: without the closing one the renderer treats the whole
-  # page as frontmatter and publishes nothing. Nothing below can be trusted either, so stop.
-  fmend=$(awk 'NR>1&&/^---$/{print NR; exit}' "$f")
-  if [ -z "$fmend" ]; then
-    FAIL "frontmatter has no closing '---' fence — the renderer would swallow the page body and publish a blank page"
+  if [ "$(basename "$f")" != index.md ]; then
+    FAIL "a page is <lts>/web-ui/web-ui/web-ui-release-notes-<slug>/index.md; '$(basename "$f")' is the old doc.nuxeo.com-content layout"
     return
   fi
-  for k in title description toc tree_item_index hidden; do
-    [ -n "$(fm "$f" "$k")" ] || FAIL "frontmatter: missing '$k'"
-  done
-  # Match inside the block only: the same line in the body or a code sample would otherwise
-  # stand in for a key that is actually missing from the frontmatter.
-  awk 'NR==1&&$0=="---"{f=1;next} f&&$0=="---"{exit} f' "$f" > "$TMP/frontmatter"
-  grep -qE '^labels:[[:space:]]*$' "$TMP/frontmatter" || FAIL "frontmatter: the empty 'labels:' key must be present (do not tidy it away)"
-  grep -qE '^review:$'             "$TMP/frontmatter" || FAIL "frontmatter: missing 'review:' block"
-  # The children must sit INSIDE the review block, so scope them to it. Grepped against the
-  # whole frontmatter they would be satisfied by indented lines hanging off any other key —
-  # an empty 'review:' with comment/date/status nested under 'labels:' is different YAML that
-  # passed all four checks.
-  review_block "$TMP/frontmatter" > "$TMP/review"
-  grep -qE "^  comment: ''$"       "$TMP/review" || FAIL "frontmatter: review.comment must be '' inside the review block"
-  grep -qE "^  date: '[0-9]{4}-[0-9]{2}-[0-9]{2}'$" "$TMP/review" || FAIL "frontmatter: review.date must be a quoted YYYY-MM-DD inside the review block"
-  grep -qE '^  status: ok$'        "$TMP/review" || FAIL "frontmatter: review.status must be ok inside the review block"
-  [ "$(fm "$f" toc)" = "true" ]         || FAIL "frontmatter: toc must be true"
-  [ "$(fm "$f" title)" = "Version $ver" ] || FAIL "frontmatter: title is '$(fm "$f" title)', expected 'Version $ver'"
-  [ "$(fm "$f" description)" = "Discover what's new in Web UI $ver." ] \
-    || FAIL "frontmatter: description is '$(fm "$f" description)', expected \"Discover what's new in Web UI $ver.\" (straight apostrophe)"
-  if [ "$RELEASED" = 1 ]; then
-    [ "$(fm "$f" hidden)" = "false" ] \
-      || FAIL "frontmatter: --released was passed, so hidden must be false; found '$(fm "$f" hidden)'"
+  slug=$(slug_of "$f")
+  [ -n "$slug" ] || { FAIL "the page's folder must be named web-ui-release-notes-<slug>, found '$(basename "$(dirname "$f")")'"; return; }
+  parse_slug "$slug" || { FAIL "slug '$slug' is neither a 2025-N-0 nor a 3-1-Z form (no zero padding)"; return; }
+
+  # --- where it lives -------------------------------------------------------------
+  # One branch holds every LTS line now, so the folder IS the line. A 2025.N.0 page under
+  # lts-2023/ publishes in the wrong product version without any other symptom.
+  p="$(cd "$(dirname "$f")" && pwd -P)/index.md"
+  re="/(lts-[0-9]{4})/([^/]+/[^/]+)/web-ui-release-notes-$slug/index\.md\$"
+  if [[ $p =~ $re ]]; then
+    got_lts=${BASH_REMATCH[1]}; got_pkg=${BASH_REMATCH[2]}
+    if [ "$got_lts" = lts-2027 ]; then
+      FAIL "$VER belongs under $LTS/, not lts-2027/ — lts-2027 is the Documentation team's seed copy of lts-2025, not a target (doc-repo.md)"
+    elif [ "$got_lts" != "$LTS" ]; then
+      FAIL "$VER belongs under $LTS/, found under $got_lts/"
+    elif [ "$got_pkg" != web-ui/web-ui ]; then
+      FAIL "the page must sit in the web-ui/web-ui package, found $got_pkg/"
+    else
+      OK "in $LTS/web-ui/web-ui/"
+    fi
   else
-    [ "$(fm "$f" hidden)" = "true" ] \
-      || FAIL "frontmatter: hidden is '$(fm "$f" hidden)' — the incoming release's page must be true. The outgoing page is flipped to false in this same PR; lint that one with --released."
+    WARN "no lts-YYYY/<package>/ folder in the path, so the LTS folder is unchecked — lint the page in place inside the docs clone"
   fi
 
-  # tree_item_index = 1001 - the segment that increments per release
-  # (N in 2025.N.0, Z in 3.1.Z — NOT the trailing 0 of the 2025 form)
-  # 10# forces base 10: belt and braces, so a future slip in the slug pattern cannot turn a
-  # padded segment into an octal literal, which errors out without recording a failure.
-  local idx want=$((1001 - 10#$seg))
-  idx=$(fm "$f" tree_item_index)
-  [ "$idx" = "$want" ] || FAIL "tree_item_index is $idx, expected $want (1001 - $seg)"
+  # --- front matter ---------------------------------------------------------------
+  [ "$(head -1 "$f")" = "---" ] || { FAIL "the file must open with the '---' front-matter fence"; return; }
+  # Both fences: without the closing one the whole page reads as metadata, and nothing below
+  # can be trusted either, so stop.
+  fmend=$(awk 'NR>1&&/^---$/{print NR; exit}' "$f")
+  [ -n "$fmend" ] || { FAIL "front matter has no closing '---' fence — the whole page would be read as metadata"; return; }
+  frontmatter "$f" > "$TMP/fm"
+  t="\"ft:title\": \"Version $VER\""
+  o="\"ft:originId\": \"${PFX}web-ui-release-notes-${slug}_index\""
+  grep -qxF "$t" "$TMP/fm" && OK "ft:title" \
+    || FAIL "front matter: expected $t, found '$(grep '^"ft:title"' "$TMP/fm")'"
+  grep -qxF "$o" "$TMP/fm" && OK "ft:originId" \
+    || FAIL "front matter: expected $o, found '$(grep '^"ft:originId"' "$TMP/fm")' — LTS 2025 ids start nuxeo_nxdoc_, LTS 2023 ids nuxeo_nxdoc_2023_"
+  for k in title originId; do
+    n=$(grep -cE "^\"ft:$k\": " "$TMP/fm")
+    [ "$n" -le 1 ] || FAIL "front matter: \"ft:$k\" appears $n times"
+  done
+  other=$(grep -vE '^"ft:(title|originId)": ' "$TMP/fm" | grep -v '^[[:space:]]*$')
+  if [ -n "$other" ]; then
+    if printf '%s\n' "$other" | grep -qE '^(title|description|review|toc|labels|tree_item_index|hidden):'; then
+      FAIL "front matter carries doc.nuxeo.com-content keys — pages in nuxeo-documentation carry only \"ft:title\" and \"ft:originId\" (format-template.md)"
+    else
+      FAIL "front matter: only \"ft:title\" and \"ft:originId\" belong there"
+    fi
+    printf '%s\n' "$other" | head -5 | sed 's/^/        /'
+  fi
 
-  # --- page structure ------------------------------------------------------------
-  # The landmarks are resolved ONCE and validated as a single ordered chain. Comparing
-  # selected pairs instead — fence before block, transclusion before block — leaves the
-  # unchecked pairs free to be wrong, which is how a fence sitting after the shared
-  # transclusion passed. The whole skeleton is one order, so assert it as one.
-  local mn o c mnl ol cl
-  # -o not -c: grep -c counts matching LINES, so two directives sharing one physical line
-  # would count as one and slip past the exactly-one checks below.
-  mn=$(grep -oF "{{{multiexcerpt 'matching-notes' page='web-ui-release-notes'}}}" "$f" | wc -l | tr -d ' ')
-  o=$(grep -oF "{{! multiexcerpt name='web-ui-updates'}}" "$f" | wc -l | tr -d ' ')
-  c=$(grep -oF "{{! /multiexcerpt}}" "$f" | wc -l | tr -d ' ')
-  [ "$mn" = 1 ] \
-    || FAIL "expected exactly 1 shared upgrade-notes transclusion {{{multiexcerpt 'matching-notes' page='web-ui-release-notes'}}}, found $mn"
-  [ "$o" = 1 ] || FAIL "expected exactly 1 opening {{! multiexcerpt name='web-ui-updates'}}, found $o"
-  [ "$c" = 1 ] || FAIL "expected exactly 1 closing {{! /multiexcerpt}}, found $c"
-  if [ "$mn" = 1 ] && [ "$o" = 1 ] && [ "$c" = 1 ]; then
-    mnl=$(grep -nF "{{{multiexcerpt 'matching-notes' page='web-ui-release-notes'}}}" "$f" | cut -d: -f1)
-    ol=$(grep -nF "{{! multiexcerpt name='web-ui-updates'}}" "$f" | cut -d: -f1)
-    cl=$(grep -nF "{{! /multiexcerpt}}" "$f" | cut -d: -f1)
-    local prev_name prev_line item name pos ordered=1
-    prev_name="frontmatter closing fence"; prev_line=$fmend
-    for item in "shared upgrade-notes transclusion|$mnl" \
-                "opening web-ui-updates directive|$ol" \
-                "closing multiexcerpt directive|$cl"; do
-      name=${item%|*}; pos=${item##*|}
-      if [ "$prev_line" -ge "$pos" ]; then
-        FAIL "page skeleton out of order: the $name (line $pos) must come after the $prev_name (line $prev_line)"
-        ordered=0; break
-      fi
-      prev_name=$name; prev_line=$pos
-    done
-    if [ "$ordered" = 1 ]; then
-      OK "skeleton in order: fence $fmend < upgrade-notes $mnl < block $ol-$cl"
-      # Must be the LAST nonblank line before the close, not merely present somewhere.
-      last=$(awk -v o="$ol" -v c="$cl" 'NR>o&&NR<c&&NF{l=$0} END{print l}' "$f")
-      [ "$last" = "<br/>" ] \
-        || FAIL "the last line before the closing multiexcerpt must be '<br/>', found '${last:-<nothing>}'"
-      # Ordering the four landmarks never said that nothing ELSE may sit outside the block.
-      # It must: the heading, leak and twins checks are all scoped to the wrapper, so a line
-      # outside it renders on the release page having been checked by nothing at all.
-      local stray
-      stray=$(awk -v fe="$fmend" -v mn="$mnl" -v o="$ol" -v c="$cl" '
-        (NR>fe && NR<mn) || (NR>mn && NR<o) || NR>c { if (NF) print "line "NR": "$0 }' "$f")
-      if [ -n "$stray" ]; then
-        FAIL "content outside the web-ui-updates block — it renders on the page but is checked by nothing: not the heading rule, not the leak scan, not the twins diff"
-        printf '%s\n' "$stray" | sed 's/^/        /'
-      else
-        OK "nothing outside the web-ui-updates block"
-      fi
+  # --- skeleton -------------------------------------------------------------------
+  # front matter, the upgrade-notes Tip, the release heading, the body, a closing <br>.
+  # Resolved once and checked as one ordered chain: comparing chosen pairs leaves the
+  # unchecked pairs free to be wrong.
+  want_tip=$(tip_line "$PFX")
+  n=$(grep -cxF '!!! Tip' "$f")
+  [ "$n" = 1 ] || FAIL "expected exactly 1 '!!! Tip' admonition (the upgrade-notes pointer), found $n"
+  tipl=$(grep -nxF '!!! Tip' "$f" | head -1 | cut -d: -f1)
+  if [ -n "$tipl" ]; then
+    tip=$(sed -n "$((tipl + 1))p" "$f")
+    if [ "$tip" = "$want_tip" ]; then
+      OK "Tip points at ${PFX}web-ui-upgrade-notes_index"
+    else
+      FAIL "the line under '!!! Tip' must be exactly this (four-space indent, this LTS line's upgrade notes):"
+      printf '        want: %s\n        got:  %s\n' "$want_tip" "$tip"
     fi
   fi
 
-  # --- heading ------------------------------------------------------------------
-  # Scoped to the transcluded block: a heading outside it leaves the index transcluding a body
-  # with no release heading at all.
-  expect_line="## What’s New in Web UI for $line (Version $ver)"
-  # Full-line equality, not a substring: '… (Version 2025.20.0) extra' is not the heading.
-  if awk -v o="${ol:-0}" -v c="${cl:-999999}" -v want="$expect_line" \
-         'NR>o&&NR<c&&$0==want{found=1} END{exit !found}' "$f"; then
-    OK "heading: $expect_line"
-  elif grep -qxF "$expect_line" "$f"; then
-    FAIL "the heading is present but must sit inside the web-ui-updates block (lines ${ol:-?}-${cl:-?})"
-    grep -nF "$expect_line" "$f" | sed 's/^/        found at: /'
+  heading="$WHATS$LINE (Version $VER)"
+  # Full-line equality, not a substring: '… (Version 2025.24.0) extra' is not the heading.
+  n=$(grep -cxF "$heading" "$f")
+  headl=$(grep -nxF "$heading" "$f" | head -1 | cut -d: -f1)
+  if [ "$n" = 1 ]; then
+    OK "heading: $heading"
+  elif [ "$n" -gt 1 ]; then
+    FAIL "the release heading appears $n times"
   else
-    FAIL "heading must be exactly: $expect_line"
-    grep -n '^## ' "$f" | sed 's/^/        found: /'
-    grep -q "What's New" "$f" && FAIL "  ^ that heading uses a STRAIGHT apostrophe; the published pages use the curly ’"
+    FAIL "heading must be exactly: $heading"
+    grep -n '^## ' "$f" | head -3 | sed 's/^/        found: /'
+    grep -q "^## What's New" "$f" && FAIL "  ^ that heading uses a STRAIGHT apostrophe; the published pages use the curly ’" || true
+  fi
+  # The release heading is the only H2: a second one becomes a sibling section on the page and
+  # in the index copy, and the twins diff would carry it silently into both.
+  n=$(grep -cE '^## ' "$f")
+  [ "$n" -le 1 ] || FAIL "expected exactly 1 '##' heading, found $n — the release heading is the only H2"
+
+  brl=$(awk 'NF{l=NR} END{print l+0}' "$f")
+  last=$(sed -n "${brl}p" "$f")
+  if [ "$last" = "<br>" ]; then OK "ends with <br>"
+  elif [ "$last" != "<br/>" ]; then FAIL "the last non-blank line must be '<br>', found '${last:-<nothing>}'"
+  fi   # '<br/>' is reported once, by the old-site check below
+
+  if [ -n "$tipl" ] && [ -n "$headl" ]; then
+    if [ "$fmend" -lt "$tipl" ] && [ "$tipl" -lt "$headl" ] && [ "$headl" -lt "$brl" ]; then
+      OK "skeleton in order: front matter (to line $fmend) < Tip $tipl < heading $headl < <br> $brl"
+      # The ordering never said that nothing ELSE may sit above the heading. It must not: the
+      # leak scan and the twins diff are scoped to the body, so a line there is checked by
+      # nothing. The migration's '<!-- source: … -->' marker is the one tolerated exception.
+      stray=$(awk -v fe="$fmend" -v t="$tipl" -v h="$headl" '
+        NR>fe && NR<t && NF && $0 !~ /^<!-- source: .* -->$/ { print "line "NR": "$0 }
+        NR>t+1 && NR<h && NF { print "line "NR": "$0 }' "$f")
+      if [ -n "$stray" ]; then
+        FAIL "content above the release heading — it renders on the page but is checked by nothing: not the leak scan, not the twins diff"
+        printf '%s\n' "$stray" | head -5 | sed 's/^/        /'
+      fi
+      grep -qE '^<!-- source: .* -->$' "$f" \
+        && WARN "a '<!-- source: … -->' comment: the migration wrote one on every page it converted; a page you create carries none" || true
+    else
+      FAIL "page skeleton out of order: front matter (to line $fmend), Tip (line $tipl), heading (line $headl) and <br> (line $brl) must come in that order"
+    fi
   fi
 
-  # --- body hygiene -------------------------------------------------------------
+  # --- old-site constructs --------------------------------------------------------
+  # Fluid Topics has no templating and its tables are HTML. Each of these is the
+  # doc.nuxeo.com-content form of something, and each renders wrong in the new site.
+  hits "Handlebars syntax ({{…}}) — the old site's templating; Fluid Topics prints it literally" "no Handlebars" \
+    grep -nF '{{' "$f"
+  hits "'<br/>' — write '<br>', as every migrated page does" "" grep -nF '<br/>' "$f"
+  hits "a Markdown table — tables in nuxeo-documentation are HTML (Confluence: Updating Existing Documentation)" "" \
+    grep -nE '^[[:space:]]*\|.*\|[[:space:]]*$' "$f"
+  hits "an old-site link — cross-reference with ${DOCS_URL}<origin id>" "" \
+    grep -nE 'doc\.nuxeo\.com|\]\(/nxdoc/' "$f"
+
+  # --- body hygiene ---------------------------------------------------------------
   hits "trailing whitespace" "no trailing whitespace" grep -nE '[[:space:]]+$' "$f"
   local dbl
-  dbl=$(awk 'p==""&&$0==""{print NR; exit} {p=$0}' "$f")
-  # Measured across published pages: 2025.15.0=1, .16.0=0, .17.0=0, .18.0=1, .19.0=1 run each.
-  # Isolated strays, not a convention — the rule is one blank line, and the review skill deducts
-  # on it, so fail here rather than spend a review round on it.
+  dbl=$(awk 'p==""&&$0==""&&NR>1{print NR; exit} {p=$0}' "$f")
+  # The migrated pages carry a double blank under the Tip — a conversion artefact. The rule
+  # for a page you write is one blank line, and the review skill deducts on it.
   [ -n "$dbl" ] && FAIL "double blank line at line $dbl" || OK "no double blank lines"
   [ -n "$(tail -c 1 "$f")" ] && FAIL "file must end with a newline" || OK "ends with a newline"
   [ -z "$(tail -c 2 "$f" | tr -d '\n')" ] && FAIL "file ends with more than one newline" || true
@@ -215,7 +247,7 @@ check_page() {
     awk '/^- \*\*\*/{t=NR; next} t&&NR==t+1&&/^[A-Za-z]/{print NR": "$0} {t=0}' "$f"
 
   # one layout only
-  local a b
+  local a b h3 h4
   a=$(awk '/^\*\*[A-Z].*\*\*$/{want=1; next}
             want&&/^$/{next}
             want{ if ($0 ~ /^- /) n++; want=0 }
@@ -227,38 +259,173 @@ check_page() {
     OK "single layout ($([ "$b" -gt 0 ] && echo 'B — sectioned' || echo 'A — compact'))"
   fi
   # heading levels not skipped — a '###' must come BEFORE the first '####', not merely exist
-  local h3 h4
   h3=$(grep -nE '^### '  "$f" | head -1 | cut -d: -f1)
   h4=$(grep -nE '^#### ' "$f" | head -1 | cut -d: -f1)
   if [ -n "$h4" ] && { [ -z "$h3" ] || [ "$h4" -lt "$h3" ]; }; then
     FAIL "'####' at line $h4 has no '###' above it"
   fi
-  grep -qE '^# [^#]' "$f" && FAIL "a top-level '#' heading in the body (the H2 is the page title)" || true
-  # Exactly one H2, and the checks above already pinned it to the release heading. A second
-  # '##' renders as a sibling section wherever the block is transcluded, and body() strips
-  # '## What’s New' lines before the twins diff, so parity would not catch it either.
-  local h2count
-  h2count=$(awk -v o="${ol:-0}" -v c="${cl:-99999}" 'NR>o&&NR<c&&/^## /' "$f" | wc -l | tr -d ' ')
-  [ "$h2count" -eq 1 ] \
-    || FAIL "expected exactly 1 '##' heading inside the web-ui-updates block, found $h2count — the release heading is the only H2"
+  grep -qE '^# [^#]' "$f" && FAIL "a top-level '#' heading in the body (the H2 is the page heading)" || true
 
-  # --- leaks --------------------------------------------------------------------
-  awk -v o="${ol:-1}" -v c="${cl:-99999}" 'NR>o&&NR<c' "$f" > "$TMP/body"
+  # --- leaks ----------------------------------------------------------------------
+  awk -v h="${headl:-$fmend}" -v b="$brl" 'NR>h&&NR<b' "$f" > "$TMP/body"
   hits "Jira key in customer prose" "no Jira keys in prose" \
     grep -noiE '(WEBUI|ELEMENTS|NXDOC|NXENG|NXP)-[0-9]+' "$TMP/body"
   hits "scanner name in customer prose — security work is one sentence, never named" "no scanner names" \
     grep -noiE '(sonar|sonarqube|sonarcloud|veracode|dependabot)' "$TMP/body"
   hits "CVE id in customer prose" "no CVE ids" \
     grep -noE 'CVE-[0-9]{4}-[0-9]+' "$TMP/body"
-  # The rest of the review skill's hard-failure list, for the identifiers that can be matched
-  # without guessing. Case-sensitive on purpose: the prose says "Nuxeo Web UI", and only the
-  # lower-case hyphenated form is an element or a CSS custom property.
+  # Case-sensitive on purpose: the prose says "Nuxeo Web UI", and only the lower-case hyphenated
+  # form is an element or a CSS custom property.
   hits "CSS custom property in customer prose" "no CSS variables" \
     grep -noE '\-\-nuxeo-[a-z0-9-]+' "$TMP/body"
   hits "element name in customer prose — name the feature, not the component" "no element names" \
     grep -noE '\bnuxeo-[a-z][a-z0-9-]+' "$TMP/body"
   hits "PR number in customer prose" "no PR numbers" \
-    grep -noE '(^|[^0-9A-Za-z_])#[0-9]{2,6}\b' "$TMP/body"
+    grep -noE '(^|[^0-9A-Za-z_&])#[0-9]{2,6}\b' "$TMP/body"
+  echo
+}
+
+check_index() { # <page> — the index of the page's own LTS line; PREV may override the outgoing slug
+  local ix=$INDEX page=$1 slug inlts inline inver inpfx fmend want_o other n rr pr hl h stray heading in_o
+  local prevslug="" prevver prev_o prevdir firsthref tro trc tdn
+  slug=$(slug_of "$page"); parse_slug "$slug" || return
+  inlts=$LTS; inline=$LINE; inver=$VER; inpfx=$PFX
+  echo "== $ix (the $inline index page)"
+  [ -f "$ix" ] || { FAIL "index page does not exist: $ix"; return; }
+  [ "$(basename "$ix")" = index.md ] && [ "$(basename "$(dirname "$ix")")" = web-ui-release-notes ] \
+    || FAIL "the index page is <lts>/web-ui/web-ui/web-ui-release-notes/index.md, got $ix"
+
+  # --- front matter: frozen ---------------------------------------------------------
+  # Governance rule 4: a developer may not change the front matter of an existing file. The
+  # index is always an existing file, so this checks it is still what the repo holds.
+  fmend=""; [ "$(head -1 "$ix")" = "---" ] && fmend=$(awk 'NR>1&&/^---$/{print NR; exit}' "$ix")
+  [ -n "$fmend" ] || { FAIL "the index page's front matter is missing its opening or closing '---' fence"; return; }
+  frontmatter "$ix" > "$TMP/ixfm"
+  want_o="\"ft:originId\": \"${inpfx}web-ui-release-notes_index\""
+  if grep -qxF "$want_o" "$TMP/ixfm"; then
+    OK "this is the $inline index (${inpfx}web-ui-release-notes_index)"
+  elif grep -qE '^"ft:originId": "nuxeo_nxdoc_(2023_)?web-ui-release-notes_index"$' "$TMP/ixfm"; then
+    FAIL "this is the other LTS line's index — $inver belongs in the $inlts index; lint each index with its own line's page"
+    return
+  else
+    FAIL "index front matter: expected $want_o — and never edit it (governance rule 4)"
+  fi
+  grep -qxF '"ft:title": "Web UI Release Notes"' "$TMP/ixfm" \
+    || FAIL "index front matter: expected \"ft:title\": \"Web UI Release Notes\" — and never edit it (governance rule 4)"
+  other=$(grep -vE '^"ft:(title|originId)": ' "$TMP/ixfm" | grep -v '^[[:space:]]*$')
+  [ -z "$other" ] || FAIL "index front matter: unexpected lines — it is frozen to developers, so restore it from origin/main"
+
+  hits "Handlebars syntax in the index — the old site's {{page …}} and multiexcerpt helpers print literally" "" grep -nF '{{' "$ix"
+  hits "'<br/>' in the index — write '<br>'" "" grep -nF '<br/>' "$ix"
+
+  n=$(grep -cxF '## Recently Released Changes' "$ix")
+  [ "$n" = 1 ] || { FAIL "expected exactly 1 '## Recently Released Changes' heading, found $n"; return; }
+  n=$(grep -cxF '## Previous Release Notes' "$ix")
+  [ "$n" = 1 ] || { FAIL "expected exactly 1 '## Previous Release Notes' heading, found $n"; return; }
+  rr=$(grep -nxF '## Recently Released Changes' "$ix" | cut -d: -f1)
+  pr=$(grep -nxF '## Previous Release Notes' "$ix" | cut -d: -f1)
+  [ "$rr" -lt "$pr" ] || { FAIL "'## Recently Released Changes' (line $rr) must come before '## Previous Release Notes' (line $pr)"; return; }
+
+  # --- Recently Released Changes: a verbatim copy of the new page ----------------------
+  # There is no transclusion any more. The index carries its own copy of the latest release,
+  # so a copy that drifts from the page publishes two versions of the same notes.
+  heading="$WHATS$inline (Version $inver)"
+  awk -v a="$rr" -v b="$pr" -v w="$WHATS" 'NR>a&&NR<b&&index($0,w)==1{print NR": "$0}' "$ix" > "$TMP/ixheads"
+  n=$(wc -l < "$TMP/ixheads" | tr -d ' ')
+  if [ "$n" -ne 1 ]; then
+    FAIL "expected exactly 1 release heading under 'Recently Released Changes', found $n — the outgoing release's copy is replaced, not stacked"
+    sed 's/^/        /' "$TMP/ixheads"
+  else
+    hl=$(cut -d: -f1 "$TMP/ixheads")
+    h=$(sed -n "${hl}p" "$ix")
+    if [ "$h" != "$heading" ]; then
+      FAIL "'Recently Released Changes' shows '$h' — replace it with the $inver release, copied from the page from its heading to <br>"
+    else
+      stray=$(awk -v a="$rr" -v b="$hl" 'NR>a&&NR<b&&NF{print "line "NR": "$0}' "$ix")
+      [ -z "$stray" ] || { FAIL "content between '## Recently Released Changes' and the release heading"; printf '%s\n' "$stray" | sed 's/^/        /'; }
+      # -B: blank-line placement is not content. Everything else must match.
+      if diff -B <(after_heading "$page") <(awk -v a="$hl" -v b="$pr" 'NR>a&&NR<b' "$ix") > "$TMP/ixcopy"; then
+        OK "'Recently Released Changes' is a verbatim copy of the $inver page"
+      else
+        FAIL "the index's copy of $inver differs from the page (< page, > index) — copy the page from its heading to <br>, verbatim:"
+        sed 's/^/        /' "$TMP/ixcopy" | head -12
+      fi
+    fi
+  fi
+
+  # --- Previous Release Notes: an HTML table, newest first ------------------------------
+  awk -v p="$pr" 'NR>p' "$ix" > "$TMP/prev"
+  # every HTML comment under the heading, one per output line
+  awk 'c{ buf=buf" "$0; if (index($0,"-->")) { print buf; c=0 }; next }
+       /<!--/{ buf=$0; if (index($0,"-->")) print buf; else c=1 }
+       END{ if (c) print "UNCLOSED " buf }' "$TMP/prev" > "$TMP/comments"
+  in_o="${inpfx}web-ui-release-notes-${slug}_index"
+  grep -q '^UNCLOSED ' "$TMP/comments" \
+    && FAIL "an HTML comment under 'Previous Release Notes' is never closed — '<!--' without '-->' swallows the table" || true
+  if grep -v '^UNCLOSED ' "$TMP/comments" | grep -F "$DOCS_URL$in_o" | grep -q '<tr>.*</tr>'; then
+    OK "pre-staged commented <tr> for $inver present"
+  elif grep -E "web-ui-release-notes-$slug([^0-9]|\$)" "$TMP/comments" | grep -q '| *\['; then
+    FAIL "the pre-staged row for $inver is in the old Markdown-table form — write it as a commented <tr> (format-template.md)"
+  else
+    FAIL "no pre-staged commented <tr> for $inver — format-template.md: '<!--', a <tr> linking $DOCS_URL$in_o, '-->', ready for the next release to move into the table"
+  fi
+
+  if ! { grep -qE '^<table([ >]|$)' "$TMP/prev" && grep -qxF '<tbody>' "$TMP/prev" \
+         && grep -qxF '</tbody>' "$TMP/prev" && grep -qxF '</table>' "$TMP/prev"; }; then
+    FAIL "no HTML <table> with <tbody> … </tbody> under 'Previous Release Notes'"
+    echo; return
+  fi
+  # the rows, with comments stripped
+  awk '/^<tbody>$/{f=1; next} /^<\/tbody>$/{f=0} f' "$TMP/prev" \
+    | awk 'c{ if (index($0,"-->")) c=0; next } /<!--/{ if (!index($0,"-->")) c=1; next } {print}' > "$TMP/rows"
+  hits "the incoming version $inver already has a row in Previous Release Notes — it belongs under 'Recently Released Changes' until it is superseded" "" \
+    grep -nF "$in_o" "$TMP/rows"
+  hits "a Markdown table row inside the HTML table" "" grep -nE '^[[:space:]]*\|' "$TMP/rows"
+  hits "Markdown inside a table cell — cell text is HTML, not Markdown (Confluence: Updating Existing Documentation)" "" \
+    grep -nE '\*\*|\]\(' "$TMP/rows"
+  hits "a link that is not ${DOCS_URL}<origin id>" "every row links ${DOCS_URL}<origin id>" bad_hrefs "$TMP/rows"
+  hits "a raw '&' in the table — escape it as '&amp;'" "" raw_amp "$TMP/rows"
+  tro=$(grep -o '<tr>' "$TMP/rows" | wc -l | tr -d ' ')
+  trc=$(grep -o '</tr>' "$TMP/rows" | wc -l | tr -d ' ')
+  tdn=$(grep -o '<td>' "$TMP/rows" | wc -l | tr -d ' ')
+  if [ "$tro" != "$trc" ] || [ "$tdn" != "$((2 * tro))" ]; then
+    FAIL "table rows unbalanced: $tro <tr>, $trc </tr>, $tdn <td> (two cells per row)"
+  else
+    OK "$tro table rows, two cells each"
+  fi
+
+  # --- the outgoing release ---------------------------------------------------------
+  # Strictly N-1, not "the newest predecessor that exists": the migration skipped the pages
+  # that were hidden at the time, so walking back would step over exactly the page that is
+  # missing. --prev is for a release number that was genuinely never shipped.
+  if [ -n "$PREV" ]; then prevslug=$PREV
+  elif [ "$SEG" -gt 1 ]; then
+    if [ "$inlts" = lts-2025 ]; then prevslug="2025-$((SEG - 1))-0"; else prevslug="3-1-$((SEG - 1))"; fi
+  fi
+  if [ -n "$prevslug" ]; then
+    if ! parse_slug "$prevslug" || [ "$LTS" != "$inlts" ]; then
+      FAIL "--prev '$prevslug' is not an $inline slug"; echo; return
+    fi
+    prevver=$VER
+    prev_o="${PFX}web-ui-release-notes-${prevslug}_index"
+    prevdir="$(dirname "$(dirname "$page")")/web-ui-release-notes-$prevslug"
+    if [ -f "$prevdir/index.md" ]; then
+      OK "the outgoing page $prevver exists"
+    else
+      FAIL "the outgoing page $prevdir/index.md does not exist, so its new row would link to an unresolved page. The 2026-11 migration skipped every page that was hidden at the time (2025.23.0, 3.1.38): port it from doc.nuxeo.com-content in this PR (doc-repo.md, 'Migration gap'). If $prevver never shipped, pass --prev <slug>."
+    fi
+    firsthref=$(grep -oE 'href="[^"]*"' "$TMP/rows" | head -1)
+    if [ "$firsthref" = "href=\"$DOCS_URL$prev_o\"" ]; then
+      OK "the outgoing version $prevver is the first row of Previous Release Notes"
+    elif grep -qF "$prev_o" "$TMP/rows"; then
+      FAIL "the outgoing version $prevver is in the table but not the first row — newest first"
+    else
+      FAIL "the outgoing version $prevver has no row in Previous Release Notes — move its pre-staged row to the top of <tbody>"
+    fi
+    if grep -qE "web-ui-release-notes-$prevslug([^0-9]|\$)" "$TMP/comments"; then
+      FAIL "the outgoing version's pre-staged comment is still there — its row moved into the table, so delete the comment"
+    fi
+  fi
   echo
 }
 
@@ -270,33 +437,28 @@ fi
 
 for f in "$@"; do check_page "$f"; done
 
-# --- twins ---------------------------------------------------------------------
-# The customer-facing body only: inside the web-ui-updates block, minus the heading line.
-# Frontmatter legitimately differs between the lines (title, description, tree_item_index).
-body() {
-  awk "/{{! multiexcerpt name='web-ui-updates'}}/{f=1;next} /{{! \\/multiexcerpt}}/{f=0}
-       f&&\$0!~/^## What’s New/" "$1"
-}
+# --- twins -----------------------------------------------------------------------
+# Everything below the release heading. ft:title, ft:originId, the Tip's upgrade-notes link
+# and the heading itself legitimately differ between the lines; nothing else may.
 if [ "$#" -eq 2 ]; then
-  echo "== twins (the customer-facing body must be identical apart from the heading line)"
-  # The pair must be the matching LTS pair. Without this, a 2025.20.0 page and a 3.1.34 page
-  # with identical bodies pass, approving the wrong release combination.
+  echo "== twins (the customer-facing body must be identical below the heading line)"
   n25=""; n31=""
   for f in "$1" "$2"; do
-    b=$(basename "$f" .md); b=${b#web-ui-release-notes-}
-    if [[ $b =~ ^2025-([1-9][0-9]*)-0$ ]]; then n25=${BASH_REMATCH[1]}
-    elif [[ $b =~ ^3-1-([1-9][0-9]*)$ ]]; then n31=${BASH_REMATCH[1]}; fi
+    s=$(slug_of "$f")
+    if [[ $s =~ ^2025-([1-9][0-9]*)-0$ ]]; then n25=${BASH_REMATCH[1]}
+    elif [[ $s =~ ^3-1-([1-9][0-9]*)$ ]]; then n31=${BASH_REMATCH[1]}; fi
   done
+  # The pair must be the matching LTS pair. Without this, a 2025.24.0 page and a 3.1.38 page
+  # with identical bodies pass, approving the wrong release combination.
   if [ -z "$n25" ] || [ -z "$n31" ]; then
-    FAIL "the twin check needs one 2025-N-0 page and one 3-1-Z page; got '$(basename "$1")' and '$(basename "$2")'"
+    FAIL "the twin check needs one 2025-N-0 page and one 3-1-Z page; got '$(slug_of "$1")' and '$(slug_of "$2")'"
   elif [ "$n31" -ne "$((n25 + 15))" ]; then
     FAIL "these are not the matching LTS pair: 2025.$n25.0 pairs with 3.1.$((n25 + 15)), not 3.1.$n31"
   else
     OK "matching LTS pair (2025.$n25.0 / 3.1.$n31)"
   fi
-  # -B: the real published pair 2025.18.0 / 3.1.33 differs by blank-line placement only.
-  # Content parity is the rule; whitespace drift between the two branches is not a defect.
-  if diff -B <(body "$1") <(body "$2") > "$TMP/twin"; then
+  # -B: blank-line placement is not content. Content parity is the rule.
+  if diff -B <(after_heading "$1") <(after_heading "$2") > "$TMP/twin"; then
     OK "the two bodies are identical"
   else
     FAIL "the two bodies differ — always a defect in the notes, never a real per-line difference:"
@@ -305,98 +467,7 @@ if [ "$#" -eq 2 ]; then
   echo
 fi
 
-# --- index page ----------------------------------------------------------------
-if [ -n "$INDEX" ]; then
-  echo "== $INDEX (index page)"
-  ixfmend=$(awk 'NR>1&&/^---$/{print NR; exit}' "$INDEX" 2>/dev/null)
-  ixbody=$(grep -nF "multiexcerpt 'web-ui-updates'" "$INDEX" 2>/dev/null | head -1 | cut -d: -f1)
-  if [ ! -f "$INDEX" ]; then FAIL "index page does not exist: $INDEX"
-  elif [ "$(head -1 "$INDEX")" != "---" ] || [ -z "$ixfmend" ]; then
-    # Same failure mode as a release page: without both fences the renderer swallows the
-    # index body, so the transclusion never resolves.
-    FAIL "the index page's frontmatter is missing its opening or closing '---' fence"
-  elif [ -n "$ixbody" ] && [ "$ixfmend" -ge "$ixbody" ]; then
-    # And the fence must come before the body, for the same reason it must on a page: a later
-    # '---' is a horizontal rule, not the fence.
-    FAIL "the index page's frontmatter closing fence (line $ixfmend) must come before the 'web-ui-updates' transclusion (line $ixbody)"
-  else
-    # format-template.md: the index carries tree_item_index: 500 and NO hidden key. Without
-    # these the navigation metadata can be wrong and still reach a PR.
-    awk 'NR==1&&$0=="---"{f=1;next} f&&$0=="---"{exit} f' "$INDEX" > "$TMP/indexfm"
-    grep -qE '^tree_item_index: 500$' "$TMP/indexfm" \
-      || FAIL "index frontmatter: tree_item_index must be 500, found '$(fm "$INDEX" tree_item_index)'"
-    grep -qE '^hidden:' "$TMP/indexfm" \
-      && FAIL "index frontmatter: the index must not carry a 'hidden' key (format-template.md)" || true
-    # format-template.md: "the index page uses the same frontmatter shape" apart from those two.
-    # Checking only that the keys are non-empty accepted 'toc: false', and said nothing at all
-    # about the review block or the empty labels key, so a malformed index reported clean.
-    for k in title description; do
-      [ -n "$(fm "$INDEX" "$k")" ] || FAIL "index frontmatter: missing '$k'"
-    done
-    grep -qE '^toc: true$'             "$TMP/indexfm" || FAIL "index frontmatter: toc must be true, found '$(fm "$INDEX" toc)'"
-    grep -qE '^labels:[[:space:]]*$'   "$TMP/indexfm" || FAIL "index frontmatter: the empty 'labels:' key must be present (do not tidy it away)"
-    grep -qE '^review:$'               "$TMP/indexfm" || FAIL "index frontmatter: missing 'review:' block"
-    review_block "$TMP/indexfm" > "$TMP/indexreview"
-    grep -qE "^  comment: ''$"         "$TMP/indexreview" || FAIL "index frontmatter: review.comment must be '' inside the review block"
-    grep -qE "^  date: '[0-9]{4}-[0-9]{2}-[0-9]{2}'$" "$TMP/indexreview" || FAIL "index frontmatter: review.date must be a quoted YYYY-MM-DD inside the review block"
-    grep -qE '^  status: ok$'          "$TMP/indexreview" || FAIL "index frontmatter: review.status must be ok inside the review block"
-
-    newslug=$(basename "$1" .md); newslug=${newslug#web-ui-release-notes-}
-    newver=$(echo "$newslug" | sed 's/^2025-/2025./; s/-/./g')
-    if grep -qF "{{{multiexcerpt 'web-ui-updates' page='web-ui-release-notes-$newslug'}}}" "$INDEX"; then
-      OK "'Recently Released Changes' transcludes web-ui-release-notes-$newslug"
-    else
-      FAIL "the 'Recently Released Changes' transclusion is not repointed at web-ui-release-notes-$newslug"
-      grep -n "multiexcerpt 'web-ui-updates'" "$INDEX" | sed 's/^/        /'
-    fi
-    # Repointing means REPLACING. Adding the new line without removing the old one stacks two
-    # releases under "Recently Released Changes", and a presence check alone would pass.
-    txcount=$(grep -oF "multiexcerpt 'web-ui-updates'" "$INDEX" | wc -l | tr -d ' ')
-    [ "$txcount" -eq 1 ] \
-      || FAIL "expected exactly 1 'web-ui-updates' transclusion in the index, found $txcount — the previous one was not removed"
-    # the incoming version is 'recent', so it must not also sit in the Previous table
-    hits "the incoming version already has an uncommented row in Previous Release Notes — it belongs in 'Recently Released Changes' until it is superseded" "" \
-      grep -nE "^\|.*web-ui-release-notes-$newslug'" "$INDEX"
-    # ... but it should have the pre-staged commented row ready for next time
-    # The comment must be closed: an unterminated <!-- swallows everything after it, so the
-    # row renders as broken content rather than waiting to be uncommented.
-    grep -qE "^<!--[[:space:]]*\|.*web-ui-release-notes-$newslug'.*-->[[:space:]]*$" "$INDEX" \
-      && OK "pre-staged commented row present for $newver" \
-      || FAIL "no complete pre-staged commented row for $newver — format-template.md requires one, opened with '<!--' and closed with '-->', ready to uncomment next release"
-    hits "raw URL in the Previous Release Notes table — use {{page page='…'}}" "" \
-      grep -nE '^\|.*https?://' "$INDEX"
-    grep -qE '^##[[:space:]]+Previous Release Notes[[:space:]]*$' "$INDEX" \
-      || FAIL "no '## Previous Release Notes' heading in the index"
-
-    # The inverse half of the index update: the OUTGOING version must now sit in the table,
-    # uncommented. Derived from the incoming version; skipped when there is no predecessor.
-    # Walk back to the newest predecessor that actually exists. A blind N-1 would silently
-    # disable this check if a release number were ever skipped.
-    prevslug=""; pagedir=$(dirname "$1")
-    if [[ $newslug =~ ^2025-([1-9][0-9]*)-0$ ]]; then
-      i=$(( ${BASH_REMATCH[1]} - 1 ))
-      while [ "$i" -ge 1 ]; do
-        [ -f "$pagedir/web-ui-release-notes-2025-$i-0.md" ] && { prevslug="2025-$i-0"; break; }
-        i=$((i - 1))
-      done
-    elif [[ $newslug =~ ^3-1-([1-9][0-9]*)$ ]]; then
-      i=$(( ${BASH_REMATCH[1]} - 1 ))
-      while [ "$i" -ge 1 ]; do
-        [ -f "$pagedir/web-ui-release-notes-3-1-$i.md" ] && { prevslug="3-1-$i"; break; }
-        i=$((i - 1))
-      done
-    fi
-    if [ -n "$prevslug" ]; then
-      if grep -qE "^\|.*web-ui-release-notes-$prevslug'" "$INDEX"; then
-        OK "outgoing version $prevslug moved into Previous Release Notes"
-      else
-        FAIL "the outgoing version $prevslug is not an uncommented row in Previous Release Notes — Step 7 moves it there as this release becomes 'recent'"
-        grep -nE "web-ui-release-notes-$prevslug'" "$INDEX" | head -3 | sed 's/^/        /'
-      fi
-    fi
-  fi
-  echo
-fi
+[ -n "$INDEX" ] && check_index "$1"
 
 printf '%s\n' "-----"
 if [ "$fails" = 0 ]; then

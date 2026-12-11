@@ -1,7 +1,9 @@
 # What the published pages actually look like
 
-Derived by reading every LTS 2025 Web UI release-notes page from 2025.2.0 to 2025.19.0. Use this
-to calibrate: the conventions **changed several times**, so "match the published style" is
+Derived by reading every LTS 2025 Web UI release-notes page from 2025.2.0 to 2025.19.0, as
+published on the old doc.nuxeo.com site. The November 2026 move to `nuxeo-documentation` copied
+every body byte for byte and changed only the wrappers (`format-template.md`), so these
+measurements still hold. Use this to calibrate: the conventions **changed several times**, so "match the published style" is
 ambiguous unless you know which era you are copying. Copy the most recent era, and recognise the
 older ones as legacy when you read them.
 
@@ -135,7 +137,8 @@ holds. Do not introduce a "Coming up next" into an ordinary release page.
 
 ## Small recurring details
 
-- Every page ends with `<br/>` before the closing multiexcerpt comment.
+- Every page ends with `<br>` (the old site wrote `<br/>` before a closing multiexcerpt comment;
+  the migration converted it, and a page you write uses `<br>`).
 - Some pages separate every bullet with a blank line, others are compact. Be consistent within a
   page; compact matches the recent pages.
 - Bold is used inside prose to name UI surfaces (**"Skip to Main Content"**, **Datepicker
