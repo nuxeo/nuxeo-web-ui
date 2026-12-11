@@ -416,11 +416,16 @@ check_index() { # <page> — the index of the page's own LTS line; PREV may over
     grep -nE '\*\*|\]\(' "$TMP/rows"
   hits "a link that is not ${DOCS_URL}<origin id>" "every row links ${DOCS_URL}<origin id>" bad_hrefs "$TMP/rows"
   hits "a raw '&' in the table — escape it as '&amp;'" "" raw_amp "$TMP/rows"
+  # Per row, not in total: one row of 1 cell and one of 3 add up to two cells a row.
+  local badrows
   tro=$(grep -o '<tr>' "$TMP/rows" | wc -l | tr -d ' ')
-  trc=$(grep -o '</tr>' "$TMP/rows" | wc -l | tr -d ' ')
-  tdn=$(grep -o '<td>' "$TMP/rows" | wc -l | tr -d ' ')
-  if [ "$tro" != "$trc" ] || [ "$tdn" != "$((2 * tro))" ]; then
-    FAIL "table rows unbalanced: $tro <tr>, $trc </tr>, $tdn <td> (two cells per row)"
+  badrows=$(awk '/<tr>/{ if (open) print "row "r" (from <tr> "r"): a new <tr> before </tr>"; open=1; n=0; r++ }
+                 open{ n += gsub(/<td>/, "<td>") }
+                 /<\/tr>/{ if (!open) print "a </tr> with no <tr>"; else if (n != 2) print "row "r": "n" <td> cell(s), expected 2"; open=0 }
+                 END{ if (open) print "row "r": never closed" }' "$TMP/rows")
+  if [ -n "$badrows" ]; then
+    FAIL "malformed table rows (two <td> cells per <tr>, newest first):"
+    printf '%s\n' "$badrows" | head -5 | sed 's/^/        /'
   else
     OK "$tro table rows, two cells each"
   fi
