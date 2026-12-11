@@ -288,7 +288,11 @@ assert "Markdown inside a table cell"           fails --because "Markdown inside
 ixcase hbslink 2025-24-0 2025-23-0; edit "$IXF" "s|href=\"https://docs.hyland.com/access?ft:originId=nuxeo_nxdoc_web-ui-release-notes-2025-23-0_index\"|href=\"{{page page='web-ui-release-notes-2025-23-0'}}\"|"
 assert "a {{page}} link in the table"           fails --because "Handlebars syntax in the index" --index "$IXF" "$NEW"
 ixcase cells 2025-24-0 2025-23-0; awkin "$IXF" '$0=="<td>Search &amp; Export Improvements</td>"{next} {print}'
-assert "a row with one cell"                    fails --because "unbalanced" --index "$IXF" "$NEW"
+assert "a row with one cell"                    fails --because "1 <td> cell(s), expected 2" --index "$IXF" "$NEW"
+# One row short a cell and one with an extra: the totals still come to two a row.
+ixcase cellsum 2025-24-0 2025-23-0
+awkin "$IXF" '$0=="<td>Search &amp; Export Improvements</td>"{next} {print} $0=="<tbody>"{print "<tr>"; print "<td>a</td>"; print "<td>b</td>"; print "<td>c</td>"; print "</tr>"}'
+assert "rows of 3 and 1 cells (totals still even)" fails --because "3 <td> cell(s), expected 2" --index "$IXF" "$NEW"
 # Nothing may sit under Previous Release Notes outside the comment and the table — such as the
 # migration's Markdown row, uncommented, or a stray line after the table.
 ixcase strayrow 2025-24-0 2025-23-0; awkin "$IXF" '/^<table/{print "| [Web UI 2025.23.0](/nxdoc/web-ui-release-notes-2025-23-0/) |Platform Reliability and Security|"; print ""} {print}'

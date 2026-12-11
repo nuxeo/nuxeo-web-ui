@@ -502,8 +502,11 @@ wording (`Release notes for WebUI 2025.20.0` → `NXDOC-3027`). A duplicate is w
 one:
 
 ```
-project = NXDOC AND summary ~ "WebUI" AND created >= -60d ORDER BY created DESC
+project = NXDOC AND (summary ~ "WebUI" OR summary ~ "Web UI") AND created >= -60d ORDER BY created DESC
 ```
+
+Search both spellings: the Product Owner's tickets say `WebUI` or `WEBUI`, and the one this step
+creates says `Web UI`, so a search for one spelling misses the other and files a duplicate.
 
 If a ticket for this release already exists, **use it** — do not create another — and say so in
 the handover. If the PO raised a pair (one per line, as before the move), use both: the LTS 2025
