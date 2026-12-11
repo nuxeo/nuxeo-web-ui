@@ -193,16 +193,21 @@ For each ticket fetch `summary`, `issuetype`, `status`, `resolution`, `component
 from the tickets, not from the code.
 
 **The response will not fit in a tool result.** A real bucket is 45–50 tickets and returns
-~160 KB, which overflows and gets spilled to a file. Expect that and work from the file with
+~90–160 KB, which overflows and gets spilled to a file. Expect that and work from the file with
 `jq` rather than re-querying:
 
 ```shell
 jq -r '.issues.nodes[] | [.key, .fields.status.name, (.fields.resolution.name//"-"),
         ((.fields.components//[])|map(.name)|join("/")),
-        ((.fields.customfield_13954//"")|length|tostring), .fields.summary] | @tsv' <saved-file>
+        ((.fields.customfield_13954 // .fields.customFields["Release Notes Summary"].value // "")
+          |tostring|length|tostring), .fields.summary] | @tsv' <saved-file>
 ```
 
-Ask for only the fields listed above — never `*all`.
+Ask for only the fields listed above — never `*all`. The Atlassian MCP returns custom fields
+**by name**, under `fields.customFields["Release Notes Summary"].value` (and the same for Release
+Notes Description, which is present only when filled); the `customfield_13954` key is absent from
+its responses. The recipe reads both, so it keeps working if that changes back. A recipe that
+reads only the id reports every summary as empty, and you would write 48 summaries nobody needed.
 
 ### Step 3 — Collect the summaries, and fill the gaps yourself
 
@@ -377,6 +382,9 @@ It checks every mechanical thing the review skill scores:
 **Get it clean before Step 8.** The docs repo's only CI is the governance check, which looks at
 *who* changed *which* files, not at whether a page is well formed — so this script is the only
 content check anywhere in the pipeline.
+
+The scripts create their scratch files under `${TMPDIR:-/tmp}`. In a sandboxed session where
+`/tmp` is not writable, point `TMPDIR` at a directory that is.
 
 **If you change any of the scripts, run the self-test.** Nothing in this repo's CI executes them —
 `prettier` globs `**/*.{js,html}` and `eslint` matches only `.cursor/skills/**/scripts/**/*.js`,
@@ -651,8 +659,11 @@ telling you, for free, exactly where the skill is wrong. Work them as follows.
 **1. Fix the comment on both pages, and in both index copies.** A comment on one line's page
 almost always applies to its twin — the bodies are identical, so a wording fix on one is a
 wording fix on both, and on the copy each index holds under "Recently Released Changes". Re-run
-`lint-page.sh` (both pages and both indexes) and `check-docs-pr.sh`, and push once. If the
-Documentation team edited the branch themselves, pull first and lint their change too.
+`lint-page.sh` (both pages and both indexes) and `check-docs-pr.sh`, and push **once** per review
+round: the repo's ruleset dismisses every approval on each push and requires the last push to be
+approved by someone else (`references/doc-repo.md`, *Governance*), so a push per comment costs
+the reviewers a round each. If the Documentation team edited the branch themselves, pull first
+and lint their change too.
 
 **2. Re-score if the content changed.** A formatting or typo fix needs no re-score. A changed
 claim, a merged or split bullet, or a new or removed item does: hand it back to

@@ -65,7 +65,7 @@ ALLOWED='^lts-20(25|23)/web-ui/web-ui/web-ui-release-notes(-[0-9]+-[0-9]+-[0-9]+
 echo
 echo "== files in the PR (against the merge base with $BASE)"
 git diff --name-status -M "$mb" HEAD > "$TMP/files"
-: > "$TMP/added"; modified=0
+: > "$TMP/added"; modified=0; guarded=0
 while IFS="$(printf '\t')" read -r st a b; do
   [ -n "$st" ] || continue
   path=$a; kind=$st
@@ -73,6 +73,7 @@ while IFS="$(printf '\t')" read -r st a b; do
   printf '  %-2s %s\n' "$kind" "$path"
   case "$path" in
     toc.yml|*/toc.yml|originids.json|*/originids.json)
+      guarded=1
       FAIL "rule 5: developers cannot modify $path — the check fails the PR outright, whoever approves. Hand the Documentation team the lines below instead."
       continue ;;
   esac
@@ -83,11 +84,17 @@ while IFS="$(printf '\t')" read -r st a b; do
     R) FAIL "a release-notes PR never renames a file: $a -> $path (and a rename changes the page's identity)" ;;
     A) case "$path" in *.md) printf '%s\n' "$path" >> "$TMP/added" ;; esac ;;
     M) case "$path" in
+         lts-20[0-9][0-9]/web-ui/web-ui/web-ui-release-notes/index.md) ;;
+         *) [[ $path =~ $ALLOWED ]] && FAIL "a release page is never edited by the next release's PR: $path — only the two index pages are modified (doc-repo.md, Scope discipline)" ;;
+       esac
+       case "$path" in
          *.md)
            modified=$((modified + 1))
            # Compared against the base TIP, exactly as the workflow does (pr.base.sha): if main
            # changed this file's front matter after you branched, an unchanged copy still fails.
-           if [ "$(front "$BASE" "$path")" != "$(front HEAD "$path")" ]; then
+           # diff, not $(…) = $(…): command substitution strips trailing newlines, so a blank line
+           # added before the closing fence would compare equal here and still fail the workflow.
+           if ! diff -q <(front "$BASE" "$path") <(front HEAD "$path") >/dev/null; then
              FAIL "rule 4: the front matter of $path differs from $BASE — developers cannot change the metadata of an existing file. Restore it (git show $BASE:$path), or rebase if main changed it."
            fi ;;
        esac ;;
@@ -102,7 +109,7 @@ if [ "$nadd" -gt 0 ]; then
   OK "rule 2: $nadd new page(s), so ALSO one approval from a member of 'developers' — request a Web UI teammate for the technical review"
 fi
 [ "$modified" -gt 0 ] && OK "rule 4: checked the front matter of $modified modified page(s)" || true
-grep -qE '(^|/)(toc\.yml|originids\.json)$' "$TMP/files" || OK "rule 5: toc.yml and originids.json untouched"
+[ "$guarded" = 1 ] || OK "rule 5: toc.yml and originids.json untouched"
 
 if [ "$nadd" -gt 0 ]; then
   echo
@@ -118,13 +125,19 @@ if [ "$nadd" -gt 0 ]; then
     echo
     echo "$lts/web-ui/web-ui/toc.yml — first children of \"web-ui-release-notes/index.md\" (newest first):"
     echo
+    # The indent of the existing release children, so the lines paste in at the right depth.
+    ind='          '
+    if git show "$BASE:$lts/web-ui/web-ui/toc.yml" > "$TMP/toc" 2>/dev/null; then
+      i=$(awk '/filepath: "web-ui-release-notes-[0-9]/{ match($0, /^ */); print substr($0, 1, RLENGTH); exit }' "$TMP/toc")
+      [ -n "$i" ] && ind=$i
+    fi
     echo '```yaml'
     while read -r p; do
       d=$(basename "$(dirname "$p")")
-      printf '          - filepath: "%s/index.md"\n' "$d"
+      printf '%s- filepath: "%s/index.md"\n' "$ind" "$d"
     done < "$TMP/sorted-$lts"
     echo '```'
-    if git show "$BASE:$lts/web-ui/web-ui/toc.yml" > "$TMP/toc" 2>/dev/null; then
+    if [ -s "$TMP/toc" ]; then
       while read -r p; do
         d=$(basename "$(dirname "$p")")
         grep -qF "\"$d/index.md\"" "$TMP/toc" && WARN "$lts toc.yml on $BASE already lists $d — nothing to add for it"

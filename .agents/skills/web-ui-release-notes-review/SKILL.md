@@ -25,6 +25,12 @@ re-derive the checks yourself and find what they missed.
   compare. Scope is the buckets; whether the buckets themselves are right is not in scope for
   either skill (see the author skill's *What this skill does not do*), so never fail a draft
   for an uneven pair of buckets.
+- **Re-derive the scope yourself.** Re-run both bucket queries and read the Release Notes Summary
+  as `fields.customFields["Release Notes Summary"].value` — the Atlassian MCP returns custom fields
+  by name, and the `customfield_13954` key is absent. Check every ticket's **status and
+  resolution**: only `Resolved`/`Closed` with `Done`/`Fixed` is in the release (author skill,
+  *Only resolved tickets are in the release*), so a bullet that rests on any other ticket fails
+  hard failure 1.
 - **Re-verify claims against Jira**, not against the ledger, and do it for **every** bullet —
   traceability is a hard failure, and you cannot assert its absence from a sample. A page runs
   16–21 bullets; checking all of them against a list you already hold is minutes.
@@ -37,6 +43,9 @@ re-derive the checks yourself and find what they missed.
   P25=lts-2025/web-ui/web-ui/web-ui-release-notes-<2025-slug>/index.md
   P31=lts-2023/web-ui/web-ui/web-ui-release-notes-<2023-slug>/index.md
   "$SKILL/scripts/lint-page.sh" "$P25" "$P31"
+  # and any outgoing pair the PR ports (the migration gap), exactly like a new pair:
+  "$SKILL/scripts/lint-page.sh" lts-2025/web-ui/web-ui/web-ui-release-notes-<prev-2025>/index.md \
+                                lts-2023/web-ui/web-ui/web-ui-release-notes-<prev-2023>/index.md
   "$SKILL/scripts/lint-page.sh" --index lts-2025/web-ui/web-ui/web-ui-release-notes/index.md "$P25"
   "$SKILL/scripts/lint-page.sh" --index lts-2023/web-ui/web-ui/web-ui-release-notes/index.md "$P31"
   "$SKILL/scripts/check-docs-pr.sh"     # what the repo's governance check will reject
@@ -158,7 +167,9 @@ Deduct 0.10 per language defect, 0.25 for anything that changes the meaning.
 - No internal tooling, test frameworks or infrastructure unless it supports a genuine product
   claim (supply-chain hardening and how the product is tested are the accepted cases).
 
-Deduct 0.15 per bullet written from the engineer's point of view rather than the customer's.
+Deduct 0.15 per bullet written from the engineer's point of view rather than the customer's, and
+0.10 for any other framing fault — a regression fix presented as a new capability instead of a
+restoration, a UI surface the user cannot find by that name.
 
 ### 5. Parity and coverage — 0.75
 
@@ -178,7 +189,9 @@ Deduct 0.15 per bullet written from the engineer's point of view rather than the
 - Tickets whose summary the agent authored are listed for the user.
 - Merged pairs are genuinely one change, not two changes forced together.
 
-Deduct 0.25 per unaccounted ticket, 0.25 for a missing index update.
+Deduct 0.25 per unaccounted ticket, 0.25 for a missing index update or a missing ported page,
+and 0.10 for any other parity or coverage defect (a summary cell that does not match the
+categories, a stale ledger quotation, an unreported authored summary).
 
 ## Report format
 
@@ -201,6 +214,9 @@ Deduct 0.25 per unaccounted ticket, 0.25 for a missing index update.
 ### Findings
 | # | Severity | Location | Problem | Fix |
 |---|---|---|---|---|
+
+Severity is the dimension and the deduction (`Language −0.10`), or `Advisory` for a suggestion
+that costs nothing.
 
 ### What is good
 <brief — so the author keeps it in the rewrite>
