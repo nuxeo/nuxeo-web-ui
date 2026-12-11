@@ -23,7 +23,7 @@ activates.
 | [`jira/raise-backend-jira-ticket`](jira/raise-backend-jira-ticket/SKILL.md) | a fix needs a server-side change; "raise a backend/NXP ticket" | Files an NXP (`nxplatform`) ticket and links it as a blocker. |
 | [`dependabot-fix`](dependabot-fix/SKILL.md) | "work on"/"fix" a Dependabot or dependency-security ticket, a CVE, a `WEBUI-`/`ELEMENTS-` security bump, a Dependabot alert number, or a package name | End-to-end dependency-security workflow across `nuxeo-web-ui` **and** `nuxeo-elements`, both LTS lines: scope contract, cross-manifest scan, local validation gates, PRs + Jira comment. Uses `dependabot-impact-analyst` for blast-radius analysis. |
 | [`dependabot-impact-analyst`](dependabot-impact-analyst/SKILL.md) | need the blast radius of a dependency upgrade before writing the Jira/PR summary | Maps where a package is used across both repos, classifies risk, reads the changelog for breaking changes, and returns a concrete sanity-test checklist. Used by `dependabot-fix`. |
-| [`web-ui-release-notes`](web-ui-release-notes/SKILL.md) | write the release notes for a version (`2025.N.0` + its paired `3.1.Z`), or the per-ticket "Release Notes Summary" | Works out the next version itself for both LTS lines, takes scope from the **WEBUI + ELEMENTS** release buckets, fills in and reports any missing per-ticket summary, then produces the `nuxeo-documentation` pages plus index updates for both lines in one PR, with a coverage ledger. Bucket verification is assumed done upstream. Gated by `web-ui-release-notes-review`. |
+| [`web-ui-release-notes`](web-ui-release-notes/SKILL.md) | write the release notes for a version (`2025.N.0` + its paired `3.1.Z`), or the per-ticket "Release Notes Summary" | Works out the next version itself for both LTS lines, takes scope from the **WEBUI + ELEMENTS** release buckets, fills in and reports any missing per-ticket summary, then produces the `doc.nuxeo.com-content` pages plus index updates for both lines, with a coverage ledger. Bucket verification is assumed done upstream. Gated by `web-ui-release-notes-review`. |
 | [`web-ui-release-notes-review`](web-ui-release-notes-review/SKILL.md) | "review/rate these release notes", before raising a release-notes PR | Independently scores a draft out of 5 on accuracy, structure, language, customer framing and cross-line parity. **Must reach 4.5/5 with no hard failures before the PR is raised.** Used by `web-ui-release-notes`. |
 
 **Dependencies:** `fix-nuxeo-web-ui-bug` → `nuxeo-web-ui-pr` + `nuxeo-web-ui-pr-checks`.
@@ -150,7 +150,7 @@ worktree in `~/Desktop/Projects/WebUI/`**, which is where the primary clones liv
 ```
 
 `web-ui-release-notes` is the exception: it writes nothing under either root. Its output is a
-sparse clone of the **`nuxeo/nuxeo-documentation`** repo (release-notes paths only, one branch) plus
+clone of the **`nuxeo/doc.nuxeo.com-content`** repo (release-notes paths only, two branches) plus
 the `Release Notes Summary` field on tickets that are missing one.
 
 All three phases of a ticket therefore collect under one evidence folder. Evidence is kept after a

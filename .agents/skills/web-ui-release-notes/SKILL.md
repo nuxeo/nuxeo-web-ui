@@ -132,7 +132,7 @@ be standing in** — you will be inside the `nuxeo-documentation` clone for most
 invoke them by full path. Set it once:
 
 ```shell
-SKILL=<repo>/.claude/skills/web-ui-release-notes     # or .cursor/… / .agents/… — same files
+SKILL=<repo>/.claude/skills/web-ui-release-notes     # or .agents/… — .claude/ links there
 ```
 
 That prints both versions, the last stable tag per line, both page paths and origin ids, the
@@ -613,27 +613,15 @@ preference — then **in the same session**:
    *Conventions learned the hard way*). Write it as a rule — "do this, not that" — **not** as a
    story about what went wrong. The narrative belongs in the Confluence log (Step 12); keeping it
    in both places is how a register stops being trusted.
-2. Mirror the change into every tree the repo keeps in sync.
+2. **Edit `.agents/skills/…` — for this skill and `web-ui-release-notes-review` it is the only
+   maintained tree.** `.claude/skills/…` is a symlink into it, so an edit made through `.claude/`
+   lands in the same files.
 
-   **Edit `.cursor/skills/…` — it is the canonical tree** (see `.agents/skills/README.md`).
-   `.agents/skills/…` is a plain copy of it, and **`.claude/skills/…` is a symlink into
-   `.agents/`** — so an agent that edited the skill through `.claude/` has written into
-   `.agents/`, and mirroring `.cursor` → `.agents` would delete those edits. Check where your
-   edit actually landed before running this:
-
-   ```shell
-   set -euo pipefail
-   cd "$(git rev-parse --show-toplevel)"
-   src=.cursor/skills/web-ui-release-notes          # canonical
-   dst=.agents/skills/web-ui-release-notes          # plain copy; .claude/ symlinks here
-
-   # If you edited via .claude/ (i.e. in $dst), swap src and dst before this line.
-   rsync -a --delete "$src/" "$dst/"
-   diff -r "$src" "$dst" && echo in-sync
-   ```
-
-   `rsync --delete` rather than `rm -rf` + `cp -R`: it is idempotent, it never leaves the
-   destination missing, and a failed `cd` cannot turn it into a destructive command.
+   The `.cursor/skills/…` copies of these two skills are **no longer maintained**: the team
+   stopped using Cursor, nothing loads them, and they still describe the old docs repo. Do not
+   edit them, and **never mirror `.cursor` → `.agents`** — an `rsync --delete` in that direction
+   would replace this skill with the stale copy. (`.agents/skills/README.md` still calls
+   `.cursor` canonical for the repo's other skills; that does not apply to these two.)
 
 3. **Check the skill is still visible to Claude Code.** The `.claude/skills/` symlink farm is
    regenerated from the **git-tracked** skills, so while this skill is untracked its symlinks

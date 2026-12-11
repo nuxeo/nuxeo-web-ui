@@ -7,9 +7,8 @@
 #   scripts/resolve-release.sh 3.1.35         # ... in either direction
 #
 # Run from the directory holding nuxeo-web-ui and nuxeo-elements as siblings, or set
-# NX_WEBUI / NX_ELEMENTS. Prints, per LTS line: version, last stable tag, the page's path in
-# nuxeo/nuxeo-documentation, its origin id, the outgoing version whose page must already exist,
-# and the docs.hyland.com link.
+# NX_WEBUI / NX_ELEMENTS. Prints, per LTS line: version, last stable tag, page filename,
+# tree_item_index, docs branch, live URL.
 #
 # Nothing here touches Jira. Confirm the version against `unreleasedVersions()` yourself.
 # bash 3.2 compatible (macOS default).
@@ -54,8 +53,8 @@ done
 #
 # Name the destination refs explicitly. `fetch origin <branch>` only updates the
 # remote-tracking ref as an opportunistic side effect of the configured refspec, so in a
-# single-branch clone the second branch's ref is never created and snapshot() reads nothing
-# from it.
+# single-branch clone — which is exactly how references/doc-repo.md says to clone — the
+# second branch's ref is never created and snapshot() reads nothing from it.
 for r in "$WEBUI" "$ELEMENTS"; do
   git -C "$r" fetch origin --quiet \
     "+refs/heads/lts-2025:refs/remotes/origin/lts-2025" \
@@ -137,29 +136,21 @@ n=$(counter "$V2025"); z=$(counter "$V31")
 [ "$z" = "$((n + 15))" ] || bad "pair looks wrong: $V2025 <-> $V31 (expected 3.1.$((n + 15))). The LTS mapping Confluence page is authoritative — read it."
 
 echo
-echo "== resolved — docs repo nuxeo/nuxeo-documentation, branch main, one PR for both lines"
-printf '  %-10s %-10s %-11s %s\n' LINE VERSION LAST-TAG PAGE
-for spec in "LTS 2025|$V2025|v2025.*|lts-2025|nuxeo_nxdoc_" "LTS 2023|$V31|v3.1.*|lts-2023|nuxeo_nxdoc_2023_"; do
-  IFS='|' read -r line ver glob lts pfx <<< "$spec"
-  printf '  %-10s %-10s %-11s %s\n' "$line" "$ver" "$(lasttag "$WEBUI" "$glob")" \
-    "$lts/web-ui/web-ui/web-ui-release-notes-${ver//./-}/index.md"
-  printf '  %-33s origin id: %s\n' "" "${pfx}web-ui-release-notes-${ver//./-}_index"
+echo "== resolved"
+printf '  %-10s %-10s %-11s %-38s %-5s %s\n' LINE VERSION LAST-TAG PAGE IDX BRANCH
+for spec in "LTS 2025|$V2025|v2025.*|2025" "LTS 2023|$V31|v3.1.*|2023"; do
+  IFS='|' read -r line ver glob br <<< "$spec"
+  printf '  %-10s %-10s %-11s %-38s %-5s %s\n' \
+    "$line" "$ver" "$(lasttag "$WEBUI" "$glob")" \
+    "web-ui-release-notes-${ver//./-}.md" "$((1001 - $(counter "$ver")))" "$br"
 done
-# The outgoing release is the one this release moves into "Previous Release Notes". Its page
-# must already exist in the docs repo: the 2026-11 migration skipped every page that was hidden
-# at the time, so check rather than assume (references/doc-repo.md, "Migration gap").
-P2025="2025.$((n - 1)).0"; P31="3.1.$((z - 1))"
 
 echo
 echo "== next"
-note "Outgoing versions:   $P2025 / $P31 — confirm both pages exist in the docs repo:"
-note "                     lts-2025/web-ui/web-ui/web-ui-release-notes-${P2025//./-}/index.md"
-note "                     lts-2023/web-ui/web-ui/web-ui-release-notes-${P31//./-}/index.md"
 note "Confirm the version: project in (WEBUI, ELEMENTS) AND fixVersion in unreleasedVersions()"
 note "Scope buckets:       fixVersion = \"$V2025\"   and   fixVersion = \"$V31\""
-note "Live links (they redirect to /r/deeplink/unresolved until the Documentation team publishes):"
-note "  https://docs.hyland.com/access?ft:originId=nuxeo_nxdoc_web-ui-release-notes-${V2025//./-}_index"
-note "  https://docs.hyland.com/access?ft:originId=nuxeo_nxdoc_2023_web-ui-release-notes-${V31//./-}_index"
+note "Live URLs:           https://doc.nuxeo.com/nxdoc/web-ui-release-notes-${V2025//./-}/"
+note "                     https://doc.nuxeo.com/nxdoc/web-ui-release-notes-${V31//./-}/"
 
 echo
 if [ "$fail" = 0 ]; then echo OK; else echo "PROBLEMS ABOVE — resolve before drafting"; exit 1; fi
