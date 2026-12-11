@@ -21,25 +21,24 @@ re-derive the checks yourself and find what they missed.
 
 - **Do not fix the draft.** Score it, locate every problem precisely, say exactly what the fix
   is, and hand it back. The author fixes and resubmits; you re-score.
-- **Do not trust the author's coverage ledger.** Re-run the two bucket queries yourself and
-  compare. Scope is the buckets; whether the buckets themselves are right is not in scope for
-  either skill (see the author skill's *What this skill does not do*), so never fail a draft
-  for an uneven pair of buckets.
-- **Re-derive the scope yourself.** Re-run both bucket queries and read the Release Notes Summary
-  as `fields.customFields["Release Notes Summary"].value` — the Atlassian MCP returns custom fields
-  by name, and the `customfield_13954` key is absent. Check every ticket's **status and
-  resolution**: only `Resolved`/`Closed` with `Done`/`Fixed` is in the release (author skill,
+- **Do not trust the author's coverage ledger — re-derive the scope yourself.** Re-run both
+  bucket queries and compare. Read the Release Notes Summary as
+  `fields.customFields["Release Notes Summary"].value`: the Atlassian MCP returns custom fields by
+  name, and the `customfield_13954` key is absent. Check every ticket's **status and
+  resolution** — only `Resolved`/`Closed` with `Done`/`Fixed` is in the release (author skill,
   *Only resolved tickets are in the release*), so a bullet that rests on any other ticket fails
-  hard failure 1.
+  hard failure 1. Beyond that, scope is the buckets: whether the buckets themselves are right is
+  not in scope for either skill (see the author skill's *What this skill does not do*), so never
+  fail a draft for an uneven pair of buckets.
 - **Re-verify claims against Jira**, not against the ledger, and do it for **every** bullet —
   traceability is a hard failure, and you cannot assert its absence from a sample. A page runs
-  16–21 bullets; checking all of them against a list you already hold is minutes.
+  16–25 bullets; checking all of them against a list you already hold is minutes.
 - **Run the author's linter before reading the prose.** It settles most of dimension 2
   mechanically, so your attention goes where judgement is actually needed. It lives in the
   sibling skill directory — invoke it by full path from the root of the docs clone:
 
   ```shell
-  SKILL=<repo>/.claude/skills/web-ui-release-notes       # .cursor/… and .agents/… are the same files
+  SKILL=<repo>/.claude/skills/web-ui-release-notes       # or .agents/… — .claude/ links there
   P25=lts-2025/web-ui/web-ui/web-ui-release-notes-<2025-slug>/index.md
   P31=lts-2023/web-ui/web-ui/web-ui-release-notes-<2023-slug>/index.md
   "$SKILL/scripts/lint-page.sh" "$P25" "$P31"
@@ -50,6 +49,9 @@ re-derive the checks yourself and find what they missed.
   "$SKILL/scripts/lint-page.sh" --index lts-2023/web-ui/web-ui/web-ui-release-notes/index.md "$P31"
   "$SKILL/scripts/check-docs-pr.sh"     # what the repo's governance check will reject
   ```
+
+  The scripts write scratch files under `${TMPDIR:-/tmp}`; in a sandboxed session where `/tmp`
+  is not writable, point `TMPDIR` at a directory that is.
 
   A clean run is not a pass on dimension 2 — it clears the *mechanical* items. Heading levels,
   table alignment, prose-level formatting and anything requiring judgement are still yours.
@@ -68,7 +70,8 @@ Score the five dimensions as you actually assessed them, then apply the cap to t
 show both numbers — `4.75 → capped to 4.00 (1 hard failure)`. Do not back-fill the dimensions to
 make them sum to 4.00: the author needs to know what was genuinely weak and what was fine.
 
-1. A bullet's claim cannot be traced to a ticket in **either** release bucket.
+1. A bullet's claim cannot be traced to a **resolved** ticket (`Done`/`Fixed`) in **either**
+   release bucket.
 2. A ticket in scope appears neither as a bullet nor as an excluded item with a stated reason.
 3. The page skeleton is broken: the front matter is not exactly `"ft:title"` and
    `"ft:originId"`, the `!!! Tip` upgrade-notes pointer is missing or points at the other line's
@@ -115,7 +118,8 @@ The heaviest weight, because this is the one that damages customers.
 - Every bullet maps to at least one in-scope ticket.
 - No claim broader than what shipped (a fix to one widget is not "improved forms throughout").
 - Conditional bugs hedged honestly ("could"), not overstated or understated.
-- Nothing described that is not in one of the two release buckets. Whether a bucketed ticket
+- Nothing described that is not in one of the two release buckets, or that rests on an
+  unresolved ticket (hard failure 1). Beyond its status and resolution, whether a bucketed ticket
   actually merged is verified upstream, not here — do not deduct for it, and do not go looking.
 - *If* the release ships a flag-gated feature, both flag states are described and the property
   is given verbatim. Rare — do not deduct for its absence, and do deduct if the draft has
@@ -199,6 +203,7 @@ categories, a stale ledger quotation, an unreported authored summary).
 ## Release notes review — <version pair>
 
 **Score: 4.30 → capped to 4.00 / 5.00 — FAIL** (pass mark 4.5, hard failures: 1)
+<on a re-score: **Delta: +0.xx** from round N-1, and a "Round N-1" column in the table below>
 
 | Dimension | Weight | Score |
 |---|---|---|
@@ -231,7 +236,8 @@ short. State the score even when it passes comfortably, and say what the remaini
 
 On resubmission, re-check the whole draft rather than only the reported findings — fixes commonly
 introduce new formatting defects, which is precisely how "format" and "Removed extra blank lines"
-ended up as commits on the old docs repo. Report the new score and the delta.
+ended up as commits on the old docs repo. Report the new score and the delta, in the slots the
+report format gives them, and list each previous finding as fixed or still open.
 
 The author caps the loop at **three rounds**. If round three is still short, say so plainly and
 list what remains: the decision to raise anyway then belongs to the user, not to either skill.
