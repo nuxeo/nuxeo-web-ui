@@ -15,7 +15,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 */
-import { fixture, html, flush } from '@nuxeo/testing-helpers';
+import { fixture, html, flush, login } from '@nuxeo/testing-helpers';
 import '@nuxeo/nuxeo-ui-elements/widgets/nuxeo-directory-suggestion.js';
 import '../elements/search/nuxeo-search-form.js';
 
@@ -1219,6 +1219,37 @@ suite('nuxeo-search-form', () => {
       expect(resource.get).to.have.been.calledOnce;
     });
 
+    test('encodes directory entry ids with special characters only once (WEBUI-2544)', async () => {
+      const server = await login();
+      try {
+        server.respondWith('GET', /\/api\/v1\/directory\//, [
+          200,
+          { 'Content-Type': 'application/json' },
+          JSON.stringify({
+            'entity-type': 'directoryEntry',
+            directoryName: 'l10nsubjects',
+            id: 'daily life',
+            properties: { id: 'daily life', label: 'Daily life' },
+          }),
+        ]);
+        const suggestion = suggestionWith('daily life', { directoryName: 'l10nsubjects' });
+        const entry = await searchForm._queryDirectorySuggestionEntry(suggestion, 'daily life');
+        await searchForm._queryDirectorySuggestionEntry(suggestion, 'a%b@c');
+        await searchForm._queryDirectorySuggestionEntry(suggestion, 'society/daily life');
+        const urls = server.requests.map((req) => req.url.split('?')[0]).filter((u) => u.includes('/directory/'));
+        // The client encodes the path once; pre-encoding sent daily%2520life and the entry was not found.
+        // A hierarchical value is looked up by the id of its last segment.
+        expect(urls).to.deep.equal([
+          '/api/v1/directory/l10nsubjects/daily%20life',
+          '/api/v1/directory/l10nsubjects/a%25b@c',
+          '/api/v1/directory/l10nsubjects/daily%20life',
+        ]);
+        expect(entry.displayLabel).to.equal('Daily life');
+      } finally {
+        server.restore();
+      }
+    });
+
     test('returns null for missing, empty, and failed directory operations', async () => {
       expect(await searchForm._queryDirectorySuggestionEntry(null, 'id_civil')).to.be.null;
       const resource = {
@@ -1254,7 +1285,7 @@ suite('nuxeo-search-form', () => {
           directoryName: 'building_picture_type',
           properties: { id: 'id_civil', label: 'Civil' },
         },
-        '/directory/building_picture_activities/id_residential%2Fid_house': {
+        '/directory/building_picture_activities/id_house': {
           'entity-type': 'directoryEntry',
           directoryName: 'building_picture_activities',
           properties: {

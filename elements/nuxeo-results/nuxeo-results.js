@@ -1413,7 +1413,8 @@ Polymer({
 
   // Configures the nuxeo-resource instance to PUT a single global preference key at /me/preferences/<key>.
   _configureGlobalPreferencesResource(prefKey) {
-    this.$.preferences.path = `/me/preferences/${encodeURIComponent(prefKey)}`;
+    // The client encodes the request path itself, so the key must not be pre-encoded (WEBUI-2544).
+    this.$.preferences.path = `/me/preferences/${prefKey}`;
     this.$.preferences.params = null;
     this.$.preferences.enrichers = {};
     this.$.preferences.headers = this._prefAcceptHeaders();
