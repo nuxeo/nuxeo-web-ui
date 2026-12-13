@@ -1235,14 +1235,11 @@ suite('nuxeo-search-form', () => {
         const suggestion = suggestionWith('daily life', { directoryName: 'l10nsubjects' });
         const entry = await searchForm._queryDirectorySuggestionEntry(suggestion, 'daily life');
         await searchForm._queryDirectorySuggestionEntry(suggestion, 'a%b@c');
-        await searchForm._queryDirectorySuggestionEntry(suggestion, 'society/daily life');
         const urls = server.requests.map((req) => req.url.split('?')[0]).filter((u) => u.includes('/directory/'));
         // The client encodes the path once; pre-encoding sent daily%2520life and the entry was not found.
-        // A hierarchical value is looked up by the id of its last segment.
         expect(urls).to.deep.equal([
           '/api/v1/directory/l10nsubjects/daily%20life',
           '/api/v1/directory/l10nsubjects/a%25b@c',
-          '/api/v1/directory/l10nsubjects/daily%20life',
         ]);
         expect(entry.displayLabel).to.equal('Daily life');
       } finally {
@@ -1285,7 +1282,8 @@ suite('nuxeo-search-form', () => {
           directoryName: 'building_picture_type',
           properties: { id: 'id_civil', label: 'Civil' },
         },
-        '/directory/building_picture_activities/id_house': {
+        // The id is no longer pre-encoded: the client keeps '/' as a path separator.
+        '/directory/building_picture_activities/id_residential/id_house': {
           'entity-type': 'directoryEntry',
           directoryName: 'building_picture_activities',
           properties: {
