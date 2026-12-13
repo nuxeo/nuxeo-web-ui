@@ -1124,13 +1124,8 @@ Polymer({
     if (!resource || !(suggestion && suggestion.directoryName)) {
       return Promise.resolve(null);
     }
-    // A hierarchical value is saved as the 'parent/child' id path, but entries are looked up by their own id;
-    // the parent comes back through 'fetch-directoryEntry' so the full label can still be built.
-    const entryId = String(id)
-      .split(suggestion.separator || '/')
-      .pop();
     // The client encodes the request path itself; encoding here too sends %2520 for a space (WEBUI-2544).
-    resource.path = `/directory/${suggestion.directoryName}/${entryId}`;
+    resource.path = `/directory/${suggestion.directoryName}/${id}`;
     resource.headers = {
       'fetch-directoryEntry': 'parent',
       'translate-directoryEntry': 'label',
