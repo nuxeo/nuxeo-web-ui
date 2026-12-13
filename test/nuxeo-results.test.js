@@ -1692,6 +1692,12 @@ suite('nuxeo-results', () => {
       expect(results.$.preferences.headers).to.deep.equal({ accept: 'application/json' });
     });
 
+    test('_configureGlobalPreferencesResource leaves reserved characters to the client encoder', () => {
+      // The Nuxeo JS client percent-encodes the request path, so the key must not be pre-encoded (WEBUI-2544).
+      results._configureGlobalPreferencesResource('my search');
+      expect(results.$.preferences.path).to.equal('/me/preferences/my search');
+    });
+
     test('_configureDocPreferencesResource leaves reserved characters to the client encoder', () => {
       // The Nuxeo JS client percent-encodes the request path, so encoding it here too would send
       // `My%2520Content` and make the server report a missing document (WEBUI-2027).
