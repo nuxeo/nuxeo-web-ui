@@ -22,6 +22,52 @@ limitations under the License.
  * Centralises repeated patterns (i18n setup, stub factories, async helpers, and
  * common test-suite factories) so individual test files stay free of duplication.
  */
+import { config } from '@nuxeo/nuxeo-elements';
+
+// ---------------------------------------------------------------------------
+// Install-dialog flag
+// ---------------------------------------------------------------------------
+
+/**
+ * Registers setup/teardown that save and restore the `drive` Web UI configuration, and returns a
+ * function that sets `drive.showInstallDialog.enabled` (the value of
+ * `org.nuxeo.web.ui.drive.showInstallDialog.enabled`) for the current test.
+ *
+ * Call it inside a `suite` body.
+ *
+ * @returns {Function} `(value) => void`
+ */
+export function useInstallDialogFlag() {
+  let saved;
+  setup(() => {
+    saved = config.drive === undefined ? undefined : JSON.stringify(config.drive);
+  });
+  teardown(() => {
+    if (saved === undefined) {
+      delete config.drive;
+    } else {
+      config.drive = JSON.parse(saved);
+    }
+  });
+  return (value) => config.set('drive.showInstallDialog.enabled', value);
+}
+
+/**
+ * Replaces the anchor `click()` used to launch nxdrive:// URLs with a recorder, and returns the list
+ * of launched URLs. Tests that call it must `delete HTMLAnchorElement.prototype.click` in teardown.
+ *
+ * In Chrome 148+, click() is inherited from HTMLElement.prototype, so sinon.stub() on
+ * HTMLAnchorElement.prototype has no effect; an own-property assignment shadows it instead.
+ *
+ * @returns {string[]}
+ */
+export function recordDriveLaunches() {
+  const launched = [];
+  HTMLAnchorElement.prototype.click = function () {
+    launched.push(this.getAttribute('href'));
+  };
+  return launched;
+}
 
 // ---------------------------------------------------------------------------
 // i18n bootstrap
@@ -170,6 +216,31 @@ export function addGoSuite(getElement, goMethod = '_go') {
       const dialogToggleStub = sinon.stub(element.$.dialog, 'toggle');
       element[goMethod]();
       expect(dialogToggleStub).to.not.have.been.called;
+    });
+
+    suite('install dialog turned off (org.nuxeo.web.ui.drive.showInstallDialog.enabled)', () => {
+      const setInstallDialogFlag = useInstallDialogFlag();
+
+      test('launches Drive without opening the dialog when the flag is false', () => {
+        const element = getElement();
+        setInstallDialogFlag(false);
+        const launched = recordDriveLaunches();
+        const dialogToggleStub = sinon.stub(element.$.dialog, 'toggle');
+        element[goMethod]();
+        expect(launched).to.have.lengthOf(1);
+        expect(launched[0]).to.match(/^nxdrive:\/\//);
+        expect(dialogToggleStub).to.not.have.been.called;
+      });
+
+      test('still opens the dialog when the flag is true', () => {
+        const element = getElement();
+        setInstallDialogFlag(true);
+        const launched = recordDriveLaunches();
+        const dialogToggleStub = sinon.stub(element.$.dialog, 'toggle');
+        element[goMethod]();
+        expect(launched).to.have.lengthOf(1);
+        expect(dialogToggleStub).to.have.been.calledOnce;
+      });
     });
   });
 }
