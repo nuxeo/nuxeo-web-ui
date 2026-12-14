@@ -75,6 +75,11 @@
     <!-- Hide date picker placeholder text (set org.nuxeo.web.ui.datePicker.hidePlaceholder=true in nuxeo.conf to hide) -->
     <property name="org.nuxeo.web.ui.datePicker.hidePlaceholder">${org.nuxeo.web.ui.datePicker.hidePlaceholder:=false}</property>
 
+    <!-- Show the Nuxeo Drive install-help dialog after a Drive action (Open, Upload, Download), default is true.
+         Set org.nuxeo.web.ui.drive.showInstallDialog.enabled=false in nuxeo.conf only when Drive is installed for every
+         user: users without Drive then get no install guidance. Only "false" (any case) turns it off. -->
+    <property name="org.nuxeo.web.ui.drive.showInstallDialog.enabled">${org.nuxeo.web.ui.drive.showInstallDialog.enabled:=true}</property>
+
     <!-- opt-in Hyland branding -->
     <property name="org.nuxeo.web.ui.branding.rebrand">${org.nuxeo.web.ui.branding.rebrand:=false}</property>
 
