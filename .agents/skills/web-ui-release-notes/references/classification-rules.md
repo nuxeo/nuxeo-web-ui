@@ -85,6 +85,12 @@ Older pages did itemise — 2025.10.0 named `jsondiffpatch` and its exact before
 2025.7.0 named Veracode. **That is legacy style. Do not copy it.** See
 `published-patterns.md`.
 
+**A scanner finds a defect; the outcome decides where it goes.** Sonar and similar findings fold
+into the security sentence only when what they fixed is code quality or a vulnerability. When the
+fix has a customer-visible outcome — an upload that could hang, a field a screen reader could not
+name — classify it by that outcome like any other change, and describe the outcome, never the
+scanner or the rule.
+
 Two things are *not* in this bucket and keep their own bullets:
 
 - **A security fix with a visible behaviour change** — if a customer must change a
@@ -123,7 +129,7 @@ Current practice groups **by product area**. Use this taxonomy:
 | **Search and Export Improvements** | Search forms, NXQL page, saved searches, column preferences, CSV export |
 | **Workflow Improvements** | Tasks, transitions, delegation, workflow diagrams, workflow translations |
 | **Document Management Improvements** | Create/edit/copy/paste, metadata and complex properties, validation, publication, renditions |
-| **Administration & Directory Management** | Users, groups, vocabularies, permissions, admin screens |
+| **Administration and Directory Management** | Users, groups, vocabularies, permissions, admin screens, `nuxeo.conf` settings an administrator makes. Written with `and`, as the latest sectioned page (2025.22.0) has it; older pages used `&` |
 | **Accessibility Improvements** | Screen readers, keyboard navigation, focus, contrast, zoom, WCAG conformance |
 | **Storage and Integration Improvements** | S3 direct download, preview, WOPI, Nuxeo Drive, third-party integrations |
 | **Platform Reliability and Security** | Vulnerability remediation, dependency hardening, build reproducibility, stability, packaging |
@@ -142,9 +148,11 @@ Rules that hold either way:
   rule above.
 - **Order most user-visible first**, platform/security last. Accessibility sits in the middle.
 - **Drop empty categories.** Only include the ones this release actually populated.
-- **Sub-group headings** (Layout B) follow `Improved <Area>` or `Enhanced <Area>`:
-  *Improved Navigation Experience*, *Improved Session Management*, *Enhanced Search
-  Experience*, *Enhanced CSV Exports*.
+- **Sub-group headings** (Layout B) follow `Improved <Area>` or `Enhanced <Area>` for
+  improvements — *Improved Navigation Experience*, *Improved Session Management*, *Enhanced
+  Search Experience*, *Enhanced CSV Exports* — and take a noun phrase for a new capability a
+  customer will look for by name, as published: *Instance-Wide Announcements*, *Web UI Branding &
+  Experience*.
 - **Place an item by the concern a reader would scan for, not by the mechanism of the fix.**
   This is the grouping form of "outcome first, mechanism second", and it is where placement
   goes wrong. Alt text on functional images *is* a labelling change, but a reader looks for it
