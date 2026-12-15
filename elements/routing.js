@@ -143,7 +143,8 @@ page('/browse', () => {
 page(/^\/browse\/([\s\S]*)/, (data) => {
   const restoredPath = app.restoredPathFor(`/${data.params[0]}`);
   if (restoredPath) {
-    // a URL of a trashed document that has since been restored, left in the browser history (WEBUI-2345)
+    // a URL of a trashed document, or of one below a trashed folder, that has since been restored, left in the browser
+    // history (WEBUI-2345, WEBUI-2549)
     const query = data.querystring ? `?${data.querystring}` : '';
     page.redirect(app.router.browse(restoredPath) + query);
     return;
