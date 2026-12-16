@@ -1124,7 +1124,8 @@ Polymer({
     if (!resource || !(suggestion && suggestion.directoryName)) {
       return Promise.resolve(null);
     }
-    resource.path = `/directory/${encodeURIComponent(suggestion.directoryName)}/${encodeURIComponent(String(id))}`;
+    // The client encodes the request path itself; encoding here too sends %2520 for a space (WEBUI-2544).
+    resource.path = `/directory/${suggestion.directoryName}/${id}`;
     resource.headers = {
       'fetch-directoryEntry': 'parent',
       'translate-directoryEntry': 'label',
