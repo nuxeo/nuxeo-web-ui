@@ -1855,6 +1855,59 @@ suite('nuxeo-app', () => {
         app._documentUntrashed({ detail: { doc: restored } });
         expect(app.restoredPathFor(trashed.path)).to.be.undefined;
       });
+
+      // WEBUI-2549: the server restores the trashed ancestors of a restored document too, and a restored folder takes
+      // every document below it along
+      const restoreFromView = (trashedPath, restoredPath) => {
+        app.currentDocument = { 'entity-type': 'document', uid: 'r', path: trashedPath, isTrashed: true };
+        app._documentUntrashed({ detail: { doc: { 'entity-type': 'document', uid: 'r', path: restoredPath } } });
+      };
+
+      test('the trashed folder of a restored child resolves to the restored folder', () => {
+        restoreFromView('/ws/folder._1_.trashed/child', '/ws/folder/child');
+        expect(app.restoredPathFor('/ws/folder._1_.trashed/child')).to.equal('/ws/folder/child');
+        expect(app.restoredPathFor('/ws/folder._1_.trashed')).to.equal('/ws/folder');
+      });
+
+      test('documents below a restored folder resolve under the restored folder', () => {
+        restoreFromView('/ws/folder._1_.trashed', '/ws/folder');
+        expect(app.restoredPathFor('/ws/folder._1_.trashed/child')).to.equal('/ws/folder/child');
+        expect(app.restoredPathFor('/ws/folder._1_.trashed/sub/grandchild')).to.equal('/ws/folder/sub/grandchild');
+      });
+
+      test('a sibling of a restored child resolves under the restored folder', () => {
+        // e.g. two trashed documents of the same folder opened one after the other from the search queue
+        restoreFromView('/ws/folder._1_.trashed/second', '/ws/folder/second');
+        expect(app.restoredPathFor('/ws/folder._1_.trashed/first')).to.equal('/ws/folder/first');
+      });
+
+      test('a path stale at several depths, or only at some of them, resolves', () => {
+        restoreFromView('/ws/a._1_.trashed/b._2_.trashed/doc', '/ws/a/b/doc');
+        expect(app.restoredPathFor('/ws/a._1_.trashed/b._2_.trashed')).to.equal('/ws/a/b');
+        expect(app.restoredPathFor('/ws/a._1_.trashed/b._2_.trashed/other')).to.equal('/ws/a/b/other');
+        expect(app.restoredPathFor('/ws/a/b._2_.trashed/doc')).to.equal('/ws/a/b/doc');
+      });
+
+      test('paths still valid after a restore are not redirected', () => {
+        restoreFromView('/ws/folder._1_.trashed/child', '/ws/folder/child');
+        expect(app.restoredPathFor('/ws/folder')).to.be.undefined;
+        expect(app.restoredPathFor('/ws/folder/child')).to.be.undefined;
+        expect(app.restoredPathFor('/ws/other._1_.trashed')).to.be.undefined;
+        expect(app.restoredPathFor('/ws')).to.be.undefined;
+      });
+
+      test('an ancestor that differs without being a trashed name is not remembered', () => {
+        restoreFromView('/ws/x/doc._1_.trashed', '/ws/y/doc');
+        expect(app.restoredPathFor('/ws/x')).to.be.undefined;
+        expect(app.restoredPathFor('/ws/y/doc._1_.trashed')).to.equal('/ws/y/doc');
+      });
+
+      test('URL-encoded route paths resolve, and are returned decoded', () => {
+        restoreFromView('/ws/my folder._1_.trashed/50%off é', '/ws/my folder/50%off é');
+        expect(app.restoredPathFor('/ws/my%20folder._1_.trashed')).to.equal('/ws/my folder');
+        expect(app.restoredPathFor('/ws/my%20folder._1_.trashed/50%25off%20%C3%A9')).to.equal('/ws/my folder/50%off é');
+        expect(app.restoredPathFor('/ws/my%20folder._1_.trashed/%E0%A4%A')).to.be.undefined;
+      });
     });
   });
 
