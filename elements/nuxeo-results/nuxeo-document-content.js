@@ -101,6 +101,8 @@ Polymer({
     <nuxeo-results
       id="results"
       display-mode="table"
+      prefs-scope="[[prefsScope]]"
+      prefs-layout="[[prefsLayout]]"
       name="[[document.uid]]"
       nx-provider="[[nxProvider]]"
       selected-items="{{selectedItems}}"
@@ -312,6 +314,20 @@ Polymer({
   behaviors: [DocumentContentBehavior, FiltersBehavior],
 
   properties: {
+    /**
+     * Where the columns shown are kept: `layout` (default) lets the user choose, in the column settings, between this
+     * document only (the default) and every document of the type; `document` keeps them per document, without the
+     * choice. Width, order, sort and filters are always per document. Passed to `nuxeo-results`.
+     */
+    prefsScope: {
+      type: String,
+      value: 'layout',
+    },
+    /**
+     * Shares table preferences across document types using the same key (e.g. a layout block). Passed to
+     * `nuxeo-results`.
+     */
+    prefsLayout: String,
     /**
      * The parameters to be passed on to `provider`.
      */
