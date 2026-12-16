@@ -109,6 +109,8 @@ const ANNOUNCE_SPACING_MS = 500;
 // pile up faster than they are spoken. The newest messages are the ones worth keeping.
 const MAX_QUEUED_ANNOUNCEMENTS = 3;
 const ANNOUNCER_ID = 'nuxeo-toast-announcer';
+// The ending the server adds to the name of a trashed document, and drops again when it is restored.
+const TRASHED_NAME_SUFFIX = /\._\d+_\.trashed$/;
 
 setPassiveTouchGestures(true);
 
@@ -1725,11 +1727,57 @@ Polymer({
     }
   },
 
-  // Restoring a document renames it back (the `._<ts>_.trashed` suffix is dropped), so URLs holding its trashed path
-  // stop resolving. The browse route sends such a URL, reached again through browser history (e.g. a tab of the
-  // trashed document or the search queue), to the restored document (WEBUI-2345).
+  // Restoring a document renames it back (the `._<ts>_.trashed` suffix is dropped), and restores its trashed ancestors
+  // with it, so URLs holding a trashed path stop resolving: the document's own, its restored ancestors' and those of
+  // every document below a restored folder (e.g. a sibling opened from the search queue). The browse route sends such
+  // a URL, reached again through browser history, to where it now is (WEBUI-2345, WEBUI-2549).
+  //
+  // `path` is the route's path, with URL-encoded segments. Each segment is looked up under the restored path of its
+  // parent, so a URL that is stale at any depth resolves in a single pass.
   restoredPathFor(path) {
-    return this._restoredPaths && path ? this._restoredPaths[path] : undefined;
+    if (!this._restoredNames || !path) {
+      return undefined;
+    }
+    let segments;
+    try {
+      segments = path
+        .split('/')
+        .slice(1)
+        .map((segment) => decodeURIComponent(segment));
+    } catch (err) {
+      return undefined;
+    }
+    let stale = false;
+    const resolved = segments.reduce((parent, segment) => {
+      const restoredName = this._restoredNames.get(`${parent}/${segment}`);
+      if (restoredName === undefined) {
+        return `${parent}/${segment}`;
+      }
+      stale = true;
+      return `${parent}/${restoredName}`;
+    }, '');
+    return stale ? resolved : undefined;
+  },
+
+  // Remembers the names that restoring the document at `trashedPath` to `restoredPath` gave back: its own, and those of
+  // the trashed ancestors the server restored with it. Each one is keyed by its trashed name under its parent's
+  // restored path, which is how `restoredPathFor` walks a URL.
+  _rememberRestoredPath(trashedPath, restoredPath) {
+    const trashed = trashedPath.split('/');
+    const restored = restoredPath.split('/');
+    if (trashed.length !== restored.length) {
+      // a restore only renames documents, it never moves them
+      return;
+    }
+    if (!this._restoredNames) {
+      this._restoredNames = new Map();
+    }
+    const last = trashed.length - 1;
+    trashed.forEach((name, i) => {
+      if (i > 0 && name !== restored[i] && (i === last || TRASHED_NAME_SUFFIX.test(name))) {
+        this._restoredNames.set(`${restored.slice(0, i).join('/')}/${name}`, restored[i]);
+      }
+    });
   },
 
   // Whether the route being shown is still the browse route of `doc`. Unlike the displayed page and document, which
@@ -1753,10 +1801,7 @@ Polymer({
       const trashed = this.currentDocument;
       const fromTrashedView = !!trashed && trashed.uid === e.detail.doc.uid;
       if (fromTrashedView) {
-        if (!this._restoredPaths) {
-          this._restoredPaths = {};
-        }
-        this._restoredPaths[trashed.path] = e.detail.doc.path;
+        this._rememberRestoredPath(trashed.path, e.detail.doc.path);
       }
       if (fromTrashedView && this._isRoutedTo(trashed)) {
         // the trashed URL we are on no longer resolves: replace its history entry rather than pushing a new one
