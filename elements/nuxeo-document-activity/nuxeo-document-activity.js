@@ -146,7 +146,8 @@ Polymer({
       return name;
     }
     try {
-      this.$.user.path = `/user/${encodeURIComponent(name)}`;
+      // The client encodes the request path itself; encoding here too sends %2540 for '@' (WEBUI-2467).
+      this.$.user.path = `/user/${name}`;
       return await this.$.user.get();
     } catch (error) {
       if (error.status !== 404) {
