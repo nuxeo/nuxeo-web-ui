@@ -148,7 +148,8 @@ limitations under the License.
             resolved.push(actor);
           } else {
             try {
-              this.$.user.path = `/user/${encodeURIComponent(username)}`;
+              // The client encodes the request path itself; encoding here too sends %2540 for '@' (WEBUI-2467).
+              this.$.user.path = `/user/${username}`;
               const entity = await this.$.user.get();
               resolved.push(entity);
             } catch (error) {
